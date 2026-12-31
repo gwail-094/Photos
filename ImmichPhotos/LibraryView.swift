@@ -131,7 +131,7 @@ struct LibraryView: View {
                 act { try await store.delete(item) }
             }
         } message: { item in
-            Text("This \(item.isVideo ? "video" : "photo") will be deleted from the library. It will be in the Immich Trash.")
+            Text("This \(item.isVideo ? "video" : "photo") will be deleted from the library. It will be in Recently Deleted.")
         }
         .alert("New Album", isPresented: present($albumFor), presenting: albumFor) { item in
             TextField("Name", text: $albumName)

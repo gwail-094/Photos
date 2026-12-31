@@ -35,6 +35,7 @@ struct PhotoViewer: View {
     @State private var dating: LibraryItem?
     @State private var locating: LibraryItem?
     @State private var confirmTrash = false
+    @Namespace private var glass
     @State private var shared: SharedFile?
     @State private var preparingShare = false
     @State private var error: String?
@@ -67,7 +68,8 @@ struct PhotoViewer: View {
             .overlay { flightLayer }
             .overlay {
                 if showInfo, let item {
-                    InfoPanel(item: item, client: client, version: infoVersion, closing: infoClosing) {
+                    InfoPanel(item: item, client: client, version: infoVersion, closing: infoClosing,
+                              resting: restingFrame(aspect: item.aspect)) {
                         dating = item
                     } adjustLocation: {
                         locating = item
@@ -95,6 +97,10 @@ struct PhotoViewer: View {
                     .opacity(progress * dragFade)
                     .ignoresSafeArea()
             }
+            .overlay(alignment: .bottomTrailing) {
+                if !chromeHidden { trash.opacity(chromeOpacity) }
+            }
+            .onChange(of: current) { confirmTrash = false }
             .statusBarHidden(chromeHidden || showInfo)
             // A change such as unfavoriting under "Favorites" can remove the open photo.
             .onChange(of: current, initial: true) {
@@ -168,13 +174,7 @@ struct PhotoViewer: View {
 
     /// Where the photo rests when open, matching how the pager lays it out.
     private func restingFrame(aspect: CGFloat) -> CGRect {
-        var area = CGRect(origin: .zero, size: screen)
-        if item?.isVideo == true {
-            area = CGRect(x: 0, y: 125, width: screen.width, height: screen.height - 305)
-        }
-        let width = min(area.width, area.height * aspect)
-        return CGRect(x: area.midX - width / 2, y: area.midY - width / aspect / 2,
-                      width: width, height: width / aspect)
+        PhotoLayout.frame(aspect: aspect, screen: screen, chrome: !chromeHidden)
     }
 
     /// The bare photo. Filling its frame makes a square thumbnail uncrop as the frame grows.
@@ -288,7 +288,7 @@ struct PhotoViewer: View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
                 ForEach(items) { item in
-                    MediaPage(item: item, client: client, isCurrent: item.id == current) {
+                    MediaPage(item: item, client: client, isCurrent: item.id == current, chrome: !chromeHidden) {
                         slideshow = false
                         withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() }
                     } onZoom: {
@@ -466,17 +466,64 @@ struct PhotoViewer: View {
             .frame(height: 44)
             .glassEffect()
             Spacer()
-            circle("trash", "Delete") {
-                // iOS shows its own confirmation for iPhone photos.
-                if item?.isOnDevice == true { delete() } else { confirmTrash = true }
-            }
-            .confirmationDialog("", isPresented: $confirmTrash, titleVisibility: .hidden) {
-                Button(item?.isVideo == true ? "Delete Video" : "Delete Photo", role: .destructive) { delete() }
-            } message: {
-                Text("This \(item?.isVideo == true ? "video" : "photo") will be deleted from the library. It will be in the Immich Trash.")
-            }
+            // The trash button is drawn above everything, so it can grow into its question.
+            Color.clear.frame(width: 44, height: 44)
         }
         .padding(.horizontal)
+    }
+
+    /// The trash button, which turns into the confirmation and back, as in Photos.
+    private var trash: some View {
+        ZStack(alignment: .bottomTrailing) {
+            if confirmTrash {
+                // Tapping anywhere else puts the button back.
+                Color.clear
+                    .contentShape(.rect)
+                    .onTapGesture { askToDelete(false) }
+            }
+            GlassEffectContainer {
+                if confirmTrash {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Text("This \(item?.isVideo == true ? "video" : "photo") will be deleted from the library. It will be in Recently Deleted.")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 10)
+                        Button {
+                            askToDelete(false)
+                            delete()
+                        } label: {
+                            Text(item?.isVideo == true ? "Delete Video" : "Delete Photo")
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 48)
+                                .background(.primary.opacity(0.14), in: .capsule)
+                                .contentShape(.capsule)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding([.horizontal, .bottom], 14)
+                    .padding(.top, 22)
+                    .frame(width: 270)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 36))
+                    .glassEffectID("trash", in: glass)
+                } else {
+                    Button {
+                        // iOS shows its own confirmation for iPhone photos.
+                        if item?.isOnDevice == true { delete() } else { askToDelete(true) }
+                    } label: {
+                        Image(systemName: "trash").font(.title3).frame(width: 44, height: 44).contentShape(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .glassEffectID("trash", in: glass)
+                    .accessibilityLabel("Delete")
+                }
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    private func askToDelete(_ asking: Bool) {
+        withAnimation(.bouncy(duration: 0.35)) { confirmTrash = asking }
     }
 
     private func circle(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {

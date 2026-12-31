@@ -138,6 +138,8 @@ struct InfoPanel: View {
     let version: Int
     /// Set by the info button, so that closing slides back like every other way out.
     let closing: Bool
+    /// Where the photo was before the panel opened.
+    let resting: CGRect
     let adjustDate: () -> Void
     let adjustLocation: () -> Void
     let close: () -> Void
@@ -149,12 +151,13 @@ struct InfoPanel: View {
     @FocusState private var writing: Bool
     @State private var scroll = ScrollPosition()
 
-    init(item: LibraryItem, client: ImmichClient, version: Int, closing: Bool,
+    init(item: LibraryItem, client: ImmichClient, version: Int, closing: Bool, resting: CGRect,
          adjustDate: @escaping () -> Void, adjustLocation: @escaping () -> Void, close: @escaping () -> Void) {
         self.item = item
         self.client = client
         self.version = version
         self.closing = closing
+        self.resting = resting
         self.adjustDate = adjustDate
         self.adjustLocation = adjustLocation
         self.close = close
@@ -168,9 +171,11 @@ struct InfoPanel: View {
             ScrollView {
                 VStack(spacing: 10) {
                     picture
-                        .frame(width: proxy.size.width, height: raised ? shown : full)
+                        .frame(width: raised ? proxy.size.width : resting.width,
+                               height: raised ? shown : resting.height)
                         .clipped()
-                        .padding(.top, raised ? 0 : (proxy.size.height - full) / 2)
+                        .frame(width: proxy.size.width)
+                        .padding(.top, raised ? 0 : resting.minY)
                         .onTapGesture(perform: dismiss)
                     cards
                         // Text that loads mid-slide then travels with its card.
