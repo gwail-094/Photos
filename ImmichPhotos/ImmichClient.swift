@@ -159,8 +159,21 @@ struct ImmichClient {
         try await data(for: request("assets/\(id)/original?edited=\(edited)"))
     }
 
-    /// Adds a new photo to Immich.
-    func upload(_ file: Data, named name: String, taken date: Date) async throws {
+    /// The original as a file, for work that can't stream it.
+    func download(id: String, type: String) async throws -> URL {
+        let (file, response) = try await URLSession.shared.download(for: request("assets/\(id)/original?edited=false"))
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard 200..<300 ~= status else {
+            throw ImmichError(errorDescription: "The video couldn't be downloaded (error \(status)).")
+        }
+        let kept = URL.temporaryDirectory.appending(path: "\(id).\(type.lowercased())")
+        try? FileManager.default.removeItem(at: kept)
+        try FileManager.default.moveItem(at: file, to: kept)
+        return kept
+    }
+
+    /// Adds a new photo or video to Immich.
+    func upload(_ file: Data, named name: String, type: String = "image/jpeg", taken date: Date) async throws {
         let boundary = UUID().uuidString
         var body = Data()
         func part(_ header: String, _ value: Data) {
@@ -171,7 +184,7 @@ struct ImmichClient {
         let stamp = Data(date.formatted(.iso8601).utf8)
         part("name=\"fileCreatedAt\"", stamp)
         part("name=\"fileModifiedAt\"", stamp)
-        part("name=\"assetData\"; filename=\"\(name.replacingOccurrences(of: "\"", with: ""))\"\r\nContent-Type: image/jpeg", file)
+        part("name=\"assetData\"; filename=\"\(name.replacingOccurrences(of: "\"", with: ""))\"\r\nContent-Type: \(type)", file)
         body += Data("--\(boundary)--\r\n".utf8)
 
         var call = request("assets")

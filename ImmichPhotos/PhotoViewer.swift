@@ -13,6 +13,7 @@ struct PhotoViewer: View {
 
     @State private var flight = Flight()
     @State private var motion = InfoMotion()
+    @State private var playback = Playback()
     /// True while a finger is pulling the details up.
     @State private var raising = false
     @GestureState private var touching = false
@@ -109,9 +110,16 @@ struct PhotoViewer: View {
             .safeAreaInset(edge: .bottom) {
                 if !chromeHidden && !typing {
                     VStack(spacing: 14) {
+                        if item?.isVideo == true && playback.player != nil {
+                            VideoBar(playback: playback)
+                                .modifier(Away(when: showInfo && !infoClosing))
+                        }
+                        // Scrubbing leaves only the video and its bar.
                         FilmStrip(items: items, client: client, current: current, pager: paging) { show($0) }
                             .modifier(Away(when: showInfo && !infoClosing))
+                            .opacity(playback.scrubbing ? 0 : 1)
                         bottomBar
+                            .opacity(playback.scrubbing ? 0 : 1)
                     }
                     .opacity(chromeOpacity)
                 }
@@ -123,7 +131,7 @@ struct PhotoViewer: View {
                     .ignoresSafeArea()
             }
             .overlay(alignment: .bottomTrailing) {
-                if !chromeHidden && !typing { trash.opacity(chromeOpacity) }
+                if !chromeHidden && !typing { trash.opacity(playback.scrubbing ? 0 : chromeOpacity) }
             }
             .overlay {
                 if let editing {
@@ -134,6 +142,9 @@ struct PhotoViewer: View {
                 }
             }
             .onChange(of: current) { confirmTrash = false }
+            .onChange(of: editing?.id) { _, editing in
+                if editing != nil { playback.pause() }
+            }
             .statusBarHidden(chromeHidden || showInfo)
             // A change such as unfavoriting under "Favorites" can remove the open photo.
             .onChange(of: current, initial: true) {
@@ -179,7 +190,7 @@ struct PhotoViewer: View {
                     if !name.isEmpty { perform { try await store.createAlbum(named: name, with: $0) } }
                 }
             }
-            .confirmationDialog("Remove all edits from this photo?", isPresented: $confirmRevert, titleVisibility: .visible) {
+            .confirmationDialog("Remove all edits from this \(item?.isVideo == true ? "video" : "photo")?", isPresented: $confirmRevert, titleVisibility: .visible) {
                 Button("Revert to Original", role: .destructive) {
                     // Saving no edits at all is what puts a photo back.
                     perform { try await EditSource.load($0, client: client).save(EditRecipe(), of: $0, store: store, client: client) }
@@ -260,6 +271,7 @@ struct PhotoViewer: View {
         guard !closing else { return }
         closing = true
         showInfo = false
+        playback.pause()
         let picture = Sharp.picture(current)
         // Start from wherever the photo is now, including a drag or a flight still under way.
         if !flight.isUp || landed {
@@ -351,7 +363,8 @@ struct PhotoViewer: View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
                 ForEach(items) { item in
-                    MediaPage(item: item, client: client, isCurrent: item.id == current, chrome: !chromeHidden) {
+                    MediaPage(item: item, client: client, isCurrent: item.id == current, playback: playback,
+                              chrome: !chromeHidden) {
                         slideshow = false
                         withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() }
                     } onZoom: {
@@ -442,7 +455,7 @@ struct PhotoViewer: View {
                 slideshow = true
             }
         }
-        if item.isEdited && !item.isVideo {
+        if item.isEdited {
             Section {
                 Button("Revert to Original", systemImage: "arrow.counterclockwise") { confirmRevert = true }
             }
@@ -504,7 +517,7 @@ struct PhotoViewer: View {
                     infoClosing = false
                     withAnimation(.easeInOut(duration: 0.25)) { editing = item }
                 }
-                .disabled(item?.isVideo != false)
+                .disabled(item == nil)
             }
             .labelStyle(.iconOnly)
             .font(.title3)

@@ -1,4 +1,4 @@
-import AVKit
+import AVFoundation
 import Photos
 import SwiftUI
 
@@ -44,6 +44,7 @@ struct MediaPage: View {
     let item: LibraryItem
     let client: ImmichClient
     let isCurrent: Bool
+    let playback: Playback
     /// Whether the bars are showing.
     let chrome: Bool
     let onTap: () -> Void
@@ -54,30 +55,10 @@ struct MediaPage: View {
     @State private var player: AVPlayer?
     @State private var hasOriginal = false
 
-    /// For the video player and its stand-in, which aren't placed by `frame`.
-    private var corner: CGFloat {
-        let screen = PhotoLayout.screenSize
-        let frame = PhotoLayout.frame(aspect: item.aspect, screen: screen, chrome: chrome)
-        return PhotoLayout.corner(of: frame, screen: screen, chrome: chrome)
-    }
-
     var body: some View {
         Group {
             if item.isVideo {
-                if let player {
-                    VideoPlayer(player: player)
-                        .aspectRatio(item.aspect, contentMode: .fit)
-                        .clipShape(.rect(cornerRadius: corner))
-                        .padding(.top, chrome ? PhotoLayout.bars.top : 0)
-                        .padding(.bottom, chrome ? PhotoLayout.bars.bottom : 0)
-                } else if let small = Thumbnail.cached(item.id) {
-                    Image(uiImage: small).resizable().scaledToFit()
-                        .clipShape(.rect(cornerRadius: corner))
-                        .padding(.top, chrome ? PhotoLayout.bars.top : 0)
-                        .padding(.bottom, chrome ? PhotoLayout.bars.bottom : 0)
-                } else {
-                    ProgressView()
-                }
+                video
             } else if let image = image ?? Thumbnail.cached(item.id) {
                 ZoomableImage(image: image, chrome: chrome, onTap: onTap, onZoom: onZoom, onZoomed: onZoomed)
             } else {
@@ -93,10 +74,29 @@ struct MediaPage: View {
         .task(id: isCurrent) {
             if isCurrent && !item.isVideo { await loadOriginal() }
         }
-        .onChange(of: isCurrent) { _, current in
-            if !current { player?.pause() }
+        // Only the page being looked at plays.
+        .onChange(of: [isCurrent, player != nil], initial: true) {
+            guard let player else { return }
+            if isCurrent { playback.attach(player) } else { playback.detach(player) }
         }
-        .onDisappear { player?.pause() }
+        .onDisappear { if let player { playback.detach(player) } }
+    }
+
+    /// Placed like a photo, with the thumbnail underneath until the first frame is there.
+    private var video: some View {
+        let screen = PhotoLayout.screenSize
+        let frame = PhotoLayout.frame(aspect: item.aspect, screen: screen, chrome: chrome)
+        return ZStack {
+            if let poster = Sharp.picture(item.id) {
+                Color.clear.overlay { Image(uiImage: poster).resizable().scaledToFill() }
+            }
+            if let player { PlayerSurface(player: player) }
+        }
+        .frame(width: frame.width, height: frame.height)
+        .clipShape(.rect(cornerRadius: PhotoLayout.corner(of: frame, screen: screen, chrome: chrome)))
+        .position(x: frame.midX, y: frame.midY)
+        .contentShape(.rect)
+        .onTapGesture(perform: onTap)
     }
 
     /// Full resolution, replacing the screen-sized picture.

@@ -1,3 +1,5 @@
+import AVFoundation
+import UniformTypeIdentifiers
 import CoreImage
 import ImageIO
 import Photos
@@ -6,16 +8,19 @@ import UIKit
 /// The unedited picture to work on, and where the result goes.
 @MainActor
 struct EditSource {
-    let image: CIImage
+    /// For a video, the frame being worked on.
+    var image: CIImage
     /// What was already applied to it.
     let recipe: EditRecipe
     private var input: PHContentEditingInput?
+    var video: AVAsset?
 
     private static let format = "com.arditsejdiu.ImmichPhotos.crop"
     private static let context = CIContext()
 
     static func load(_ item: LibraryItem, client: ImmichClient) async throws -> EditSource {
         let failed = ImmichError(errorDescription: "This photo couldn't be opened for editing.")
+        if item.isVideo { return try await loadVideo(item, client: client) }
         switch item.source {
         case .server(let id):
             let data = try await client.original(id: id, edited: false)
@@ -43,6 +48,33 @@ struct EditSource {
         }
     }
 
+    private static func loadVideo(_ item: LibraryItem, client: ImmichClient) async throws -> EditSource {
+        let failed = ImmichError(errorDescription: "This video couldn't be opened for editing.")
+        var recipe = EditRecipe()
+        var input: PHContentEditingInput?
+        let asset: AVAsset
+        switch item.source {
+        case .server(let id):
+            let type = ((item.fileName ?? "") as NSString).pathExtension
+            asset = AVURLAsset(url: try await client.download(id: id, type: UTType(filenameExtension: type)?.conforms(to: .movie) == true ? type : "mov"))
+        case .device(let photo):
+            let options = PHContentEditingInputRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.canHandleAdjustmentData = { $0.formatIdentifier == format }
+            input = await withCheckedContinuation { done in
+                photo.requestContentEditingInput(with: options) { input, _ in done.resume(returning: input) }
+            }
+            guard let found = input?.audiovisualAsset else { throw failed }
+            asset = found
+            if let data = input?.adjustmentData, data.formatIdentifier == format,
+               let saved = try? JSONDecoder().decode(EditRecipe.self, from: data.data) {
+                recipe = saved
+            }
+        }
+        let image = try await VideoEdit.frame(of: asset, at: recipe.trimStart ?? 0)
+        return EditSource(image: image, recipe: recipe, input: input, video: asset)
+    }
+
     /// Faces' red eyes, found and darkened by Core Image.
     static func withoutRedEye(_ image: CIImage) -> CIImage {
         image.autoAdjustmentFilters(options: [.enhance: false, .redEye: true]).reduce(image) { result, filter in
@@ -61,7 +93,36 @@ struct EditSource {
 
     /// Adds the result as a photo of its own.
     func duplicate(_ recipe: EditRecipe, of item: LibraryItem, store: LibraryStore, client: ImmichClient) async throws {
-        let data = try Self.jpeg(await finished(recipe), from: image, caption: recipe.caption)
+        if let video {
+            let file = VideoEdit.temporary()
+            defer { try? FileManager.default.removeItem(at: file) }
+            try await VideoEdit.export(video, recipe: recipe, to: file)
+            try await add(video: file, of: item, store: store, client: client)
+            return
+        }
+        try await addPhoto(await finished(recipe), caption: recipe.caption, of: item, store: store, client: client)
+    }
+
+    private func add(video file: URL, of item: LibraryItem, store: LibraryStore, client: ImmichClient) async throws {
+        if item.isOnDevice {
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .video, fileURL: file, options: nil)
+                request.creationDate = item.date
+            }
+            await store.reloadDevice()
+        } else {
+            let name = ((item.fileName ?? "video") as NSString).deletingPathExtension + "_edited.mov"
+            try await client.upload(Data(contentsOf: file, options: .mappedIfSafe), named: name,
+                                    type: "video/quicktime", taken: item.date)
+            await store.loadServer()
+        }
+    }
+
+    /// Adds a picture as a new photo, where the original lives.
+    func addPhoto(_ result: CIImage, caption: String?, of item: LibraryItem, store: LibraryStore,
+                  client: ImmichClient) async throws {
+        let data = try Self.jpeg(result, from: image, caption: caption)
         if item.isOnDevice {
             try await PHPhotoLibrary.shared().performChanges {
                 let request = PHAssetCreationRequest.forAsset()
@@ -101,8 +162,34 @@ struct EditSource {
         context.createCGImage(image, from: image.extent).map { UIImage(cgImage: $0) }
     }
 
+    private func saveVideo(_ recipe: EditRecipe, of item: LibraryItem, store: LibraryStore,
+                           client: ImmichClient) async throws {
+        guard let video else { return }
+        switch item.source {
+        // Immich can't edit videos, so the result is uploaded as a new one.
+        case .server:
+            try await duplicate(recipe, of: item, store: store, client: client)
+        case .device(let asset):
+            var output: PHContentEditingOutput?
+            if recipe != EditRecipe(), let input {
+                let made = PHContentEditingOutput(contentEditingInput: input)
+                made.adjustmentData = PHAdjustmentData(formatIdentifier: Self.format, formatVersion: "1",
+                                                       data: try JSONEncoder().encode(recipe))
+                try await VideoEdit.export(video, recipe: recipe, to: made.renderedContentURL)
+                output = made
+            }
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetChangeRequest(for: asset)
+                if let output { request.contentEditingOutput = output } else { request.revertAssetContentToOriginal() }
+            }
+            await store.reloadDevice()
+            store.edited(item)
+        }
+    }
+
     /// Saves without touching the uploaded or original file, so it can be undone.
     func save(_ recipe: EditRecipe, of item: LibraryItem, store: LibraryStore, client: ImmichClient) async throws {
+        if video != nil { return try await saveVideo(recipe, of: item, store: store, client: client) }
         let full = await finished(recipe)
         switch item.source {
         // Immich can't keep straighten or perspective as an edit, so the result becomes a new photo.

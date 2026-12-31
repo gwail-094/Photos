@@ -34,6 +34,10 @@ struct EditRecipe: Codable, Equatable {
     var cleanups: [Cleanup]?
     /// The image description from Markup, stored in the saved file.
     var caption: String?
+    /// Videos only: where the kept part starts and ends, in seconds, and whether the sound is off.
+    var trimStart: Double?
+    var trimEnd: Double?
+    var silent: Bool?
 
     /// Immich can crop, turn and flip, but nothing else.
     var fitsImmich: Bool {

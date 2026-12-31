@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import PaperKit
 import SwiftUI
@@ -10,7 +11,7 @@ struct EditView: View {
     let close: () -> Void
 
     enum Dial: CaseIterable { case straighten, vertical, horizontal }
-    private enum Tool { case adjust, filters, crop }
+    private enum Tool { case video, adjust, filters, crop }
 
     private enum Ratio: CaseIterable {
         case original, freeform, square, wallpaper, r16x9, r5x4, r7x5, r4x3, r5x3, r3x2
@@ -43,6 +44,15 @@ struct EditView: View {
     }
 
     @State private var source: EditSource?
+    /// For a video: its player on the Video tab, the pictures of the trim strip and a finger on it.
+    @State private var playback = Playback()
+    @State private var player: AVPlayer?
+    @State private var frames: [UIImage] = []
+    @State private var trimming = false
+    /// The shape of the edited video.
+    @State private var videoShape = 1.0
+    /// Set where the edits can't be played live, as in the Simulator. A still shows them instead.
+    @State private var stillOnly = false
     /// A screen-sized copy, so that changes show at once.
     @State private var small: CIImage?
     @State private var recipe = EditRecipe()
@@ -101,10 +111,11 @@ struct EditView: View {
     }
 
     /// A finger is still changing something.
-    private var busy: Bool { held != nil || pinched != nil || turning || fading }
+    private var busy: Bool { held != nil || pinched != nil || turning || fading || trimming }
     private var changed: Bool { source != nil && recipe != source?.recipe }
     /// Immich can't store this change on the photo itself.
-    private var needsCopy: Bool { !item.isOnDevice && !recipe.fitsImmich }
+    private var needsCopy: Bool { !item.isOnDevice && (item.isVideo ? changed : !recipe.fitsImmich) }
+    private var kind: String { item.isVideo ? "video" : "photo" }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -159,9 +170,20 @@ struct EditView: View {
             if !busy { record() }
         }
         .onChange(of: busy) { if !busy { record() } }
-        .confirmationDialog("Immich can't store straighten, perspective, adjustments, filters, markup or clean up on a photo. The original stays as it is.",
+        .onDisappear { playback.detach() }
+        // Undo and redo can change the trim, the sound or the look of the video.
+        .onChange(of: [recipe.trimStart, recipe.trimEnd]) {
+            guard !trimming, playback.duration > 0 else { return }
+            playback.range = (recipe.trimStart ?? 0)...(recipe.trimEnd ?? playback.duration)
+        }
+        .onChange(of: recipe.silent) { playback.setMuted(recipe.silent == true) }
+        .onChange(of: VideoEdit.look(of: recipe)) {
+            if tool == .video && !busy { Task { await preparePlayer() } }
+        }
+        .confirmationDialog(item.isVideo ? "Immich can't edit videos. The original stays as it is."
+                                : "Immich can't store straighten, perspective, adjustments, filters, markup or clean up on a photo. The original stays as it is.",
                             isPresented: $confirmCopy, titleVisibility: .visible) {
-            Button("Save as New Photo", action: save)
+            Button("Save as New \(kind.capitalized)", action: save)
         }
         .alert("Couldn't edit", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { if source == nil { close() } }
@@ -179,12 +201,93 @@ struct EditView: View {
             history = [loaded.recipe]
             centered = loaded.recipe.look?.rawValue ?? ""
             source = loaded
+            if loaded.video != nil {
+                tool = .video
+                playback.setMuted(loaded.recipe.silent == true)
+                await preparePlayer()
+            }
             let turned = loaded.recipe.turns % 2 == 1
             let size = loaded.image.extent.size
             landscape = (turned ? size.height : size.width) > (turned ? size.width : size.height)
             draw()
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    /// A player showing the video as it will be saved.
+    private func preparePlayer() async {
+        guard let video = source?.video else { return }
+        let at = playback.time
+        let item = AVPlayerItem(asset: video)
+        do {
+            item.videoComposition = try await VideoEdit.composition(for: video, recipe: recipe)
+            let length = try await video.load(.duration).seconds
+            if let size = item.videoComposition?.renderSize {
+                videoShape = size.width / size.height
+            } else if let extent = source?.image.extent {
+                videoShape = extent.width / extent.height
+            }
+            let new = AVPlayer(playerItem: item)
+            playback.attach(new, playing: false)
+            player = new
+            stillOnly = false
+            if item.videoComposition != nil { Task { await watch(item, of: video) } }
+            // The length is needed at once for the trim strip.
+            while playback.duration == 0 && playback.player === new { try await Task.sleep(for: .milliseconds(20)) }
+            playback.range = (recipe.trimStart ?? 0)...(recipe.trimEnd ?? length)
+            playback.seek(to: min(max(at, recipe.trimStart ?? 0), recipe.trimEnd ?? length))
+            if frames.isEmpty { frames = await VideoEdit.strip(of: video, length: length, count: 9) }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Playing the edits can fail only once it is under way. Then a plain player keeps time.
+    private func watch(_ item: AVPlayerItem, of video: AVAsset) async {
+        for _ in 0..<60 where player?.currentItem === item {
+            if item.status == .failed {
+                let (at, range) = (playback.time, playback.range)
+                let plain = AVPlayer(playerItem: AVPlayerItem(asset: video))
+                playback.attach(plain, playing: false)
+                player = plain
+                stillOnly = true
+                while playback.duration == 0 && playback.player === plain {
+                    guard (try? await Task.sleep(for: .milliseconds(20))) != nil else { return }
+                }
+                playback.range = range
+                playback.seek(to: at)
+                return
+            }
+            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+        }
+    }
+
+    /// The other tabs work on the frame the video is stopped at.
+    private func takeFrame() async {
+        guard let video = source?.video,
+              let image = try? await VideoEdit.frame(of: video, at: playback.time) else { return }
+        source?.image = image
+        let shrink = min(1, 1600 / max(image.extent.width, image.extent.height))
+        small = image.transformed(by: .init(scaleX: shrink, y: shrink))
+        previews = [:]
+        draw()
+        if tool == .filters { makePreviews() }
+    }
+
+    private func saveFrame() {
+        guard let source, let video = source.video else { return }
+        saving = true
+        Task {
+            do {
+                let frame = try await VideoEdit.frame(of: video, at: playback.time)
+                try await source.addPhoto(VideoEdit.look(of: recipe).apply(to: frame), caption: nil,
+                                          of: item, store: store, client: client)
+                say("SAVED AS A PHOTO")
+            } catch {
+                if (error as NSError).code != 3072 { self.error = error.localizedDescription }
+            }
+            saving = false
         }
     }
 
@@ -246,7 +349,7 @@ struct EditView: View {
         Task {
             do {
                 try await source.duplicate(recipe, of: item, store: store, client: client)
-                say("SAVED AS A NEW PHOTO")
+                say("SAVED AS A NEW \(kind.uppercased())")
             } catch {
                 if (error as NSError).code != 3072 { self.error = error.localizedDescription }
             }
@@ -305,7 +408,12 @@ struct EditView: View {
                     .disabled(step + 1 >= history.count)
             }
             Section {
-                Button("Red Eye", systemImage: recipe.redEye == true ? "eye" : "eye.slash", action: toggleRedEye)
+                if item.isVideo {
+                    Button("Save Video Frame as Photo", systemImage: "photo.badge.plus", action: saveFrame)
+                        .disabled(saving)
+                } else {
+                    Button("Red Eye", systemImage: recipe.redEye == true ? "eye" : "eye.slash", action: toggleRedEye)
+                }
             }
         }
     }
@@ -359,7 +467,7 @@ struct EditView: View {
             GlassEffectContainer {
                 if confirmDiscard {
                     VStack(alignment: .leading, spacing: 18) {
-                        Text("Discard your changes to this photo?")
+                        Text("Discard your changes to this \(kind)?")
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 10)
                         Button(action: close) {
@@ -409,12 +517,30 @@ struct EditView: View {
                     .disabled(!changed || saving)
             }
             Group {
-                if tool == .crop { cropButtons } else { toneButtons }
+                switch tool {
+                case .video: videoButtons
+                case .crop: cropButtons
+                default: toneButtons
+                }
             }
             .disabled(source == nil)
         }
         .padding(.horizontal)
         .opacity(fading ? 0 : 1)
+    }
+
+    private var videoButtons: some View {
+        HStack {
+            Button(recipe.silent == true ? "Unmute" : "Mute",
+                   systemImage: recipe.silent == true ? "speaker.slash.fill" : "speaker.wave.2.fill") {
+                recipe.silent = recipe.silent == true ? nil : true
+            }
+            .modifier(Pill())
+            Spacer()
+            Text("VIDEO").font(.footnote).foregroundStyle(.secondary)
+            Spacer()
+            moreMenu.modifier(Pill())
+        }
     }
 
     private var cropButtons: some View {
@@ -453,7 +579,9 @@ struct EditView: View {
                 Button("Aspect Ratio", systemImage: choosingRatio ? "aspectratio.fill" : "aspectratio") {
                     withAnimation(.easeInOut(duration: 0.2)) { choosingRatio.toggle() }
                 }
-                Button("Markup", systemImage: "pencil.tip.crop.circle", action: openMarkup)
+                if !item.isVideo {
+                    Button("Markup", systemImage: "pencil.tip.crop.circle", action: openMarkup)
+                }
                 moreMenu
             }
             .modifier(Pill())
@@ -475,7 +603,9 @@ struct EditView: View {
             Text(tool == .adjust ? "ADJUST" : "FILTERS").font(.footnote).foregroundStyle(.secondary)
             Spacer()
             HStack(spacing: 22) {
-                Button("Markup", systemImage: "pencil.tip.crop.circle", action: openMarkup)
+                if !item.isVideo {
+                    Button("Markup", systemImage: "pencil.tip.crop.circle", action: openMarkup)
+                }
                 moreMenu
             }
             .modifier(Pill())
@@ -505,7 +635,11 @@ struct EditView: View {
 
     @ViewBuilder private var canvas: some View {
         Group {
-            if tool == .crop { cropCanvas } else { toneCanvas }
+            switch tool {
+            case .video: videoCanvas
+            case .crop: cropCanvas
+            default: toneCanvas
+            }
         }
         .overlay(alignment: .top) {
             if let notice {
@@ -523,6 +657,25 @@ struct EditView: View {
             guard notice != nil, (try? await Task.sleep(for: .seconds(1.8))) != nil else { return }
             withAnimation { notice = nil }
         }
+    }
+
+    private var videoCanvas: some View {
+        GeometryReader { _ in
+            if stillOnly, let picture {
+                Image(uiImage: cut(picture))
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .task(id: Int(playback.time * 2)) { await takeFrame() }
+            } else if let player {
+                PlayerSurface(player: player)
+                    .aspectRatio(videoShape, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(.rect)
+                    .onTapGesture { playback.toggle() }
+            }
+        }
+        .padding(.vertical, 12)
     }
 
     private var toneCanvas: some View {
@@ -732,6 +885,9 @@ struct EditView: View {
         VStack(spacing: 14) {
             Group {
                 switch tool {
+                case .video:
+                    TrimStrip(playback: playback, frames: frames, start: $recipe.trimStart, end: $recipe.trimEnd,
+                              active: $trimming)
                 case .adjust: adjustments
                 case .filters: filters
                 case .crop: if choosingRatio { ratios } else { dials }
@@ -740,17 +896,20 @@ struct EditView: View {
             .frame(height: 118)
             .transition(.opacity)
             if needsCopy {
-                Text("This will be saved as a new photo in Immich.")
+                Text("This will be saved as a new \(kind) in Immich.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 30) {
+                if item.isVideo { tab("Video", "video.fill", .video) }
                 tab("Adjust", "dial.min", .adjust)
                 tab("Filters", "camera.filters", .filters)
                 tab("Crop", "crop.rotate", .crop)
                 // Not a tab to stay on: it opens straight into cleaning up.
-                tab("Clean Up", "eraser", nil) {
-                    withAnimation(.easeInOut(duration: 0.2)) { cleaning = true }
+                if !item.isVideo {
+                    tab("Clean Up", "eraser", nil) {
+                        withAnimation(.easeInOut(duration: 0.2)) { cleaning = true }
+                    }
                 }
             }
             .padding(.horizontal, 24)
@@ -889,8 +1048,16 @@ struct EditView: View {
         return Button {
             if let action { action() }
             guard let opens, opens != tool else { return }
-            if opens == .filters { makePreviews() }
+            let from = tool
             tool = opens
+            if from == .video {
+                playback.pause()
+                Task { await takeFrame() }
+            } else if opens == .video {
+                Task { await preparePlayer() }
+            } else if opens == .filters {
+                makePreviews()
+            }
         } label: {
             VStack(spacing: 2) {
                 Circle().fill(on ? .yellow : .clear).frame(width: 4, height: 4)
