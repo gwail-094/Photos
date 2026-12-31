@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.6",
+          "buildVersion": "12",
+          "date": "2026-12-31",
+          "localizedDescription": "Clean Up and Extend in the new Tools tab, using the LaMa model (Apache 2.0, a one-time 217 MB download). Pinching in Crop zooms the photo, shapes open in a small bubble, no tool picker while signing, Cancel asks before discarding, and Revert to Original in the viewer menu.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.6/ImmichPhotos.ipa",
+          "size": 7831945,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.5",
           "buildVersion": "10",
           "date": "2026-12-31",
@@ -63,11 +72,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.5",
+      "version": "0.6",
       "versionDate": "2026-12-31",
-      "versionDescription": "Markup (drawing, text, shapes, stickers, loupe, signature, image description), editor menu with Copy and Paste Edits, Save as Duplicate, Red Eye and Light or Dark appearance, and a fading Adjust dial strip.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.5/ImmichPhotos.ipa",
-      "size": 7738795
+      "versionDescription": "Clean Up and Extend in the new Tools tab, using the LaMa model (Apache 2.0, a one-time 217 MB download). Pinching in Crop zooms the photo, shapes open in a small bubble, no tool picker while signing, Cancel asks before discarding, and Revert to Original in the viewer menu.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.6/ImmichPhotos.ipa",
+      "size": 7831945
     }
   ],
   "news": []
