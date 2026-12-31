@@ -10,7 +10,7 @@ struct EditView: View {
     let close: () -> Void
 
     enum Dial: CaseIterable { case straighten, vertical, horizontal }
-    private enum Tool { case adjust, filters, crop }
+    private enum Tool { case adjust, filters, crop, tools }
 
     private enum Ratio: CaseIterable {
         case original, freeform, square, wallpaper, r16x9, r5x4, r7x5, r4x3, r5x3, r3x2
@@ -70,7 +70,15 @@ struct EditView: View {
     @State private var turning = false
     /// The crop when a drag began. The picture holds still until it ends.
     @State private var held: CGRect?
+    /// What the crop was when a pinch began.
+    @State private var pinched: CGRect?
+    /// Where the current drag began, and a drag that a pinch has taken over from.
+    @State private var dragging: CGPoint?
+    @State private var voided: CGPoint?
     @State private var saving = false
+    /// Cancel has turned into its question.
+    @State private var confirmDiscard = false
+    @Namespace private var glass
     @State private var error: String?
     @State private var confirmCopy = false
     /// The markup drawn at preview size, and the preview without red eyes.
@@ -78,6 +86,8 @@ struct EditView: View {
     @State private var noRedEye: CIImage?
     /// Set while Markup is open.
     @State private var drawing: Drawing?
+    @State private var cleaning = false
+    @State private var extending = false
     /// Edits picked up with Copy Edits, for any photo until the app closes.
     private static var copied: EditRecipe?
     @AppStorage("editorAppearance") private var appearance = "system"
@@ -92,7 +102,7 @@ struct EditView: View {
     }
 
     /// A finger is still changing something.
-    private var busy: Bool { held != nil || turning || fading }
+    private var busy: Bool { held != nil || pinched != nil || turning || fading }
     private var changed: Bool { source != nil && recipe != source?.recipe }
     /// Immich can't store this change on the photo itself.
     private var needsCopy: Bool { !item.isOnDevice && !recipe.fitsImmich }
@@ -104,12 +114,40 @@ struct EditView: View {
             controls
         }
         .background(Color(.systemBackground).ignoresSafeArea())
+        .overlay(alignment: .topLeading) { discard }
         .overlay {
             if let drawing {
                 MarkupView(picture: drawing.picture, marks: drawing.marks, caption: recipe.caption ?? "") {
                     withAnimation(.easeInOut(duration: 0.2)) { self.drawing = nil }
                 } done: { marks, caption in
                     finishMarkup(marks, caption: caption, drawing)
+                }
+                .transition(.opacity)
+            }
+        }
+        .overlay {
+            if cleaning, let source {
+                CleanUpView(source: source.image, recipe: recipe) {
+                    withAnimation(.easeInOut(duration: 0.2)) { cleaning = false }
+                } done: { made in
+                    if !made.isEmpty { recipe.cleanups = (recipe.cleanups ?? []) + made }
+                    withAnimation(.easeInOut(duration: 0.2)) { cleaning = false }
+                }
+                .transition(.opacity)
+            }
+        }
+        .overlay {
+            if extending, let source {
+                ExtendView(source: source.image, recipe: recipe) {
+                    withAnimation(.easeInOut(duration: 0.2)) { extending = false }
+                } done: { added in
+                    var next = recipe
+                    next.extended = added
+                    // The new border would otherwise be cut straight off again.
+                    next.crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+                    recipe = next
+                    ratio = .freeform
+                    withAnimation(.easeInOut(duration: 0.2)) { extending = false }
                 }
                 .transition(.opacity)
             }
@@ -138,7 +176,7 @@ struct EditView: View {
             if !busy { record() }
         }
         .onChange(of: busy) { if !busy { record() } }
-        .confirmationDialog("Immich can't store straighten, perspective, adjustments, filters or markup on a photo. The original stays as it is.",
+        .confirmationDialog("Immich can't store straighten, perspective, adjustments, filters, markup or clean up on a photo. The original stays as it is.",
                             isPresented: $confirmCopy, titleVisibility: .visible) {
             Button("Save as New Photo", action: save)
         }
@@ -322,10 +360,64 @@ struct EditView: View {
 
     // MARK: Top
 
+    private var cancelLabel: some View {
+        Text("Cancel").padding(.horizontal, 14).frame(height: 36)
+    }
+
+    /// Cancel grows into a question when there is something to lose.
+    private var discard: some View {
+        ZStack(alignment: .topLeading) {
+            if confirmDiscard {
+                // Tapping anywhere else puts the button back.
+                Color.clear
+                    .contentShape(.rect)
+                    .onTapGesture { askToDiscard(false) }
+            }
+            GlassEffectContainer {
+                if confirmDiscard {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Text("Discard your changes to this photo?")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 10)
+                        Button(action: close) {
+                            Text("Discard Changes")
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 48)
+                                .background(.primary.opacity(0.14), in: .capsule)
+                                .contentShape(.capsule)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding([.horizontal, .bottom], 14)
+                    .padding(.top, 22)
+                    .frame(width: 270)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 36))
+                    .glassEffectID("cancel", in: glass)
+                } else {
+                    Button { if changed { askToDiscard(true) } else { close() } } label: {
+                        cancelLabel.contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .glassEffectID("cancel", in: glass)
+                }
+            }
+            .padding(.horizontal)
+        }
+        .opacity(fading || drawing != nil || cleaning || extending ? 0 : 1)
+        .allowsHitTesting(drawing == nil && !cleaning && !extending)
+    }
+
+    private func askToDiscard(_ asking: Bool) {
+        withAnimation(.bouncy(duration: 0.35)) { confirmDiscard = asking }
+    }
+
     private var header: some View {
         VStack(spacing: 10) {
             HStack {
-                Button("Cancel", action: close).buttonStyle(.glass)
+                // Keeps the place of the real button, which is drawn above everything.
+                cancelLabel.hidden()
                 Spacer()
                 Button("Done", action: done)
                     .buttonStyle(.glassProminent)
@@ -362,6 +454,7 @@ struct EditView: View {
                     (fresh.look, fresh.amount) = (recipe.look, recipe.amount)
                     (fresh.adjustments, fresh.auto) = (recipe.adjustments, recipe.auto)
                     (fresh.markup, fresh.redEye, fresh.caption) = (recipe.markup, recipe.redEye, recipe.caption)
+                    (fresh.cleanups, fresh.extended) = (recipe.cleanups, recipe.extended)
                     recipe = fresh
                     ratio = .freeform
                     if let size = source?.image.extent.size { landscape = size.width > size.height }
@@ -396,7 +489,7 @@ struct EditView: View {
             }
             .modifier(Pill())
             Spacer()
-            Text(tool == .adjust ? "ADJUST" : "FILTERS").font(.footnote).foregroundStyle(.secondary)
+            Text(tool == .adjust ? "ADJUST" : tool == .filters ? "FILTERS" : "TOOLS").font(.footnote).foregroundStyle(.secondary)
             Spacer()
             HStack(spacing: 22) {
                 Button("Markup", systemImage: "pencil.tip.crop.circle", action: openMarkup)
@@ -496,7 +589,7 @@ struct EditView: View {
                     }
                     .fill(Color(.systemBackground).opacity(0.65), style: FillStyle(eoFill: true))
                     .allowsHitTesting(false)
-                    CropFrame(frame: frame, lines: turning ? 8 : held == nil ? 0 : 2)
+                    CropFrame(frame: frame, lines: turning ? 8 : held == nil && pinched == nil ? 0 : 2)
                         .allowsHitTesting(false)
                     handles(frame, fitted: fitted)
                     if ratio != .freeform {
@@ -532,6 +625,9 @@ struct EditView: View {
     private func move(_ fitted: CGRect) -> some Gesture {
         DragGesture()
             .onChanged { value in
+                dragging = value.startLocation
+                if pinched != nil { voided = value.startLocation }
+                guard value.startLocation != voided else { return }
                 let start = held ?? recipe.crop
                 held = start
                 var crop = start
@@ -541,14 +637,22 @@ struct EditView: View {
                 // The frame stays put on screen while the picture moves.
                 held = crop
             }
-            .onEnded { _ in held = nil }
+            .onEnded { _ in
+                held = nil
+                dragging = nil
+                voided = nil
+            }
     }
 
     private var pinch: some Gesture {
         MagnifyGesture()
             .onChanged { value in
-                let start = held ?? recipe.crop
-                held = start
+                // Without `held`, the layout follows the crop: the frame stays
+                // where it is and the picture zooms under it.
+                let start = pinched ?? recipe.crop
+                pinched = start
+                held = nil
+                voided = dragging
                 let grow = min(max(1 / value.magnification, 0.1 / min(start.width, start.height)),
                                min(1 / start.width, 1 / start.height))
                 let size = CGSize(width: start.width * grow, height: start.height * grow)
@@ -556,7 +660,7 @@ struct EditView: View {
                                      y: min(max(start.midY - size.height / 2, 0), 1 - size.height),
                                      width: size.width, height: size.height)
             }
-            .onEnded { _ in held = nil }
+            .onEnded { _ in pinched = nil }
     }
 
     /// Invisible grips on the corners and edges, each given as -1, 0 or 1 across and down.
@@ -570,6 +674,7 @@ struct EditView: View {
                 .gesture(
                     DragGesture(coordinateSpace: .global)
                         .onChanged { value in
+                            guard pinched == nil else { return }
                             let start = held ?? recipe.crop
                             held = start
                             recipe.crop = resized(start, across: across, down: down,
@@ -646,6 +751,7 @@ struct EditView: View {
                 switch tool {
                 case .adjust: adjustments
                 case .filters: filters
+                case .tools: tools
                 case .crop: if choosingRatio { ratios } else { dials }
                 }
             }
@@ -660,7 +766,7 @@ struct EditView: View {
                 tab("Adjust", "dial.min", .adjust)
                 tab("Filters", "camera.filters", .filters)
                 tab("Crop", "crop.rotate", .crop)
-                tab("Tools", "circle.hexagongrid", nil)
+                tab("Tools", "wand.and.sparkles", .tools)
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 8)
@@ -668,6 +774,38 @@ struct EditView: View {
             .opacity(fading ? 0 : 1)
         }
         .disabled(source == nil)
+    }
+
+    private var tools: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 36) {
+                // Both work from the photo itself, so their order is fixed: clean up, then extend.
+                toolButton("Clean Up", "eraser") { cleaning = true }
+                    .disabled(recipe.extended != nil)
+                // Drawings are placed by the picture's edges, which this would move.
+                toolButton("Extend", "arrow.up.left.and.arrow.down.right") { extending = true }
+                    .disabled(recipe.markup != nil || recipe.extended != nil)
+            }
+            if recipe.extended != nil || recipe.markup != nil {
+                Text(recipe.extended != nil ? "Undo the extension to use these again." : "Extend can't be used with markup.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func toolButton(_ name: String, _ symbol: String, open: @escaping () -> Void) -> some View {
+        Button { withAnimation(.easeInOut(duration: 0.2)) { open() } } label: {
+            VStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.title2)
+                    .frame(width: 62, height: 62)
+                    .background(.primary.opacity(0.1), in: .circle)
+                Text(name).font(.footnote)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 
     private var dials: some View {

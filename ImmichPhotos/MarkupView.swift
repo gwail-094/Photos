@@ -18,6 +18,24 @@ struct MarkupView: View {
         _caption = State(initialValue: caption)
     }
 
+    /// The shapes in a small bubble above the tools. A tap elsewhere closes it.
+    private var shapeBubble: some View {
+        ZStack(alignment: .bottomTrailing) {
+            if editor.choosingShape {
+                Color.clear
+                    .contentShape(.rect)
+                    .onTapGesture { editor.choosingShape = false }
+                ShapeGrid { editor.add($0) }
+                    .frame(width: 204)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 30))
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 116)
+                    .transition(.scale(scale: 0.3, anchor: .bottomTrailing).combined(with: .opacity))
+            }
+        }
+        .animation(.bouncy(duration: 0.3), value: editor.choosingShape)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -60,6 +78,7 @@ struct MarkupView: View {
         .sheet(isPresented: $editor.describing) {
             DescriptionSheet(caption: $caption).modifier(SheetLook(scheme: colorScheme))
         }
+        .overlay(alignment: .bottomTrailing) { shapeBubble }
         .onAppear { editor.picker.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light }
     }
 }
@@ -73,6 +92,44 @@ private struct SheetLook: ViewModifier {
         content
             .environment(\.colorScheme, scheme)
             .presentationBackground(scheme == .dark ? Color.black : Color.white)
+    }
+}
+
+fileprivate enum ShapeChoice: Hashable {
+    case shape(ShapeConfiguration.Shape)
+    case line(arrow: Bool)
+}
+
+private struct ShapeGrid: View {
+    let choose: (ShapeChoice) -> Void
+
+    private static let choices: [(name: String, symbol: String, choice: ShapeChoice)] = [
+        ("Rectangle", "square.fill", .shape(.rectangle)),
+        ("Rounded Rectangle", "app.fill", .shape(.roundedRectangle)),
+        ("Oval", "circle.fill", .shape(.ellipse)),
+        ("Polygon", "hexagon.fill", .shape(.regularPolygon)),
+        ("Star", "star.fill", .shape(.star)),
+        ("Speech Bubble", "bubble.left.fill", .shape(.chatBubble)),
+        ("Block Arrow", "arrowshape.right.fill", .shape(.arrowShape)),
+        ("Line", "line.diagonal", .line(arrow: false)),
+        ("Arrow", "arrow.up.right", .line(arrow: true))
+    ]
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(52), spacing: 10), count: 3), spacing: 10) {
+            ForEach(Self.choices, id: \.choice) { item in
+                Button { choose(item.choice) } label: {
+                    Image(systemName: item.symbol)
+                        .font(.title2)
+                        .frame(width: 52, height: 52)
+                        .background(.primary.opacity(0.08), in: .rect(cornerRadius: 10))
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.name)
+            }
+        }
+        .padding(14)
     }
 }
 
@@ -131,6 +188,9 @@ private struct SignaturePad: UIViewRepresentable {
         canvas.tool = PKInkingTool(.pen, color: .black, width: 4)
         canvas.backgroundColor = .clear
         canvas.delegate = context.coordinator
+        // A signature has one pen and no tools to pick.
+        canvas.pencilKitResponderState.activeToolPicker = nil
+        canvas.pencilKitResponderState.toolPickerVisibility = .hidden
         return canvas
     }
 
@@ -191,6 +251,7 @@ private final class MarkupEditor: NSObject, PaperMarkupViewController.Delegate, 
     var canRedo = false
     var describing = false
     var signing = false
+    var choosingShape = false
     @ObservationIgnored let paper: PaperMarkupViewController
     @ObservationIgnored let picker = PKToolPicker()
     @ObservationIgnored let size: CGSize
@@ -223,7 +284,13 @@ private final class MarkupEditor: NSObject, PaperMarkupViewController.Delegate, 
         let describe = UIAction(title: "Image Description", image: UIImage(systemName: "accessibility")) { [weak self] _ in
             self?.afterMenu { self?.describing = true }
         }
-        let menu = MarkupEditViewController(supportedFeatureSet: .latest, additionalActions: [sign, describe])
+        // Apple's shape picker takes the whole screen, so ours stands in for it.
+        let shape = UIAction(title: "Add Shape", image: UIImage(systemName: "square.on.circle")) { [weak self] _ in
+            self?.afterMenu { self?.choosingShape = true }
+        }
+        var features = FeatureSet.latest
+        features.shapes = []
+        let menu = MarkupEditViewController(supportedFeatureSet: features, additionalActions: [shape, sign, describe])
         menu.delegate = paper
         menu.modalPresentationStyle = .popover
         menu.popoverPresentationController?.barButtonItem = button
@@ -231,11 +298,26 @@ private final class MarkupEditor: NSObject, PaperMarkupViewController.Delegate, 
         paper.present(menu, animated: true)
     }
 
+    /// PaperKit places the shape, as it would for its own picker.
+    fileprivate func add(_ choice: ShapeChoice) {
+        choosingShape = false
+        let menu = MarkupEditViewController(supportedFeatureSet: .latest)
+        switch choice {
+        case .shape(let shape): paper.markupEditViewController(menu, insertNewShape: shape)
+        case .line(let arrow): paper.markupEditViewController(menu, insertNewLineWithStartMarker: false, endMarker: arrow)
+        }
+        refresh()
+    }
+
     /// The menu closes itself after a choice, so wait for it before showing a sheet.
     private func afterMenu(_ show: @escaping () -> Void) {
-        paper.presentedViewController?.dismiss(animated: true)
         Task {
-            try? await Task.sleep(for: .milliseconds(450))
+            // Ask until it's gone: a request made while it is still settling is ignored.
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let menu = paper.presentedViewController as? MarkupEditViewController else { break }
+                if !menu.isBeingDismissed { paper.dismiss(animated: true) }
+            }
             show()
         }
     }
@@ -245,8 +327,10 @@ private final class MarkupEditor: NSObject, PaperMarkupViewController.Delegate, 
 
     /// The tool picker floats above sheets, so it has to step aside.
     func showTools(_ shown: Bool) {
+        // Hiding alone leaves its little corner bubble, so let go of the picker too.
         paper.pencilKitResponderState.toolPickerVisibility = shown ? .visible : .hidden
-        if shown { paper.becomeFirstResponder() }
+        paper.pencilKitResponderState.activeToolPicker = shown ? picker : nil
+        if shown { paper.becomeFirstResponder() } else { paper.resignFirstResponder() }
     }
 
     /// Puts a picture in the middle, at up to half the photo's width.

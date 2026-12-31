@@ -32,6 +32,7 @@ struct PhotoViewer: View {
     @State private var infoVersion = 0
     @State private var slideshow = false
     @State private var confirmHide = false
+    @State private var confirmRevert = false
     @State private var namingAlbum = false
     @State private var albumName = ""
     @State private var dating: LibraryItem?
@@ -165,6 +166,12 @@ struct PhotoViewer: View {
                 Button("Create") {
                     let name = albumName.trimmingCharacters(in: .whitespaces)
                     if !name.isEmpty { perform { try await store.createAlbum(named: name, with: $0) } }
+                }
+            }
+            .confirmationDialog("Remove all edits from this photo?", isPresented: $confirmRevert, titleVisibility: .visible) {
+                Button("Revert to Original", role: .destructive) {
+                    // Saving no edits at all is what puts a photo back.
+                    perform { try await EditSource.load($0, client: client).save(EditRecipe(), of: $0, store: store, client: client) }
                 }
             }
             .confirmationDialog("This photo is only on Immich.", isPresented: $confirmHide, titleVisibility: .visible) {
@@ -401,6 +408,11 @@ struct PhotoViewer: View {
             Button("Start Slideshow", systemImage: "play.rectangle") {
                 withAnimation { chromeHidden = true }
                 slideshow = true
+            }
+        }
+        if item.isEdited && !item.isVideo {
+            Section {
+                Button("Revert to Original", systemImage: "arrow.counterclockwise") { confirmRevert = true }
             }
         }
         Section {
