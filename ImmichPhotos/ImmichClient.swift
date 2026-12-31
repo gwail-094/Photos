@@ -1,0 +1,224 @@
+import AVFoundation
+import Foundation
+import Security
+
+struct ImmichAsset: Decodable {
+    let id: String
+    let type: String
+    let originalFileName: String
+    var fileCreatedAt: String
+    let visibility: String
+    let isTrashed: Bool
+    let duration: Int?
+    var isFavorite: Bool?
+    let isEdited: Bool?
+    let width: Int?
+    let height: Int?
+    let createdAt: String?
+    let exifInfo: ImmichExif?
+}
+
+struct ImmichExif: Decodable {
+    let city: String?
+    let country: String?
+    let make: String?
+    let model: String?
+    let lensModel: String?
+    let exifImageWidth: Int?
+    let exifImageHeight: Int?
+    let fileSizeInByte: Int?
+    let fNumber: Double?
+    let focalLength: Double?
+    let exposureTime: String?
+    let iso: Int?
+}
+
+struct ImmichAlbum: Decodable, Identifiable {
+    let id: String
+    let albumName: String
+}
+
+struct ImmichError: LocalizedError {
+    let errorDescription: String?
+}
+
+struct ImmichClient {
+    let baseURL: URL
+    let apiKey: String
+
+    /// Accepts anything copied from the browser, e.g. "https://host/photos".
+    static func normalize(_ input: String) -> URL? {
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.contains("://") { text = "https://" + text }
+        guard var parts = URLComponents(string: text), parts.host?.isEmpty == false else { return nil }
+        var path = parts.path
+        while path.hasSuffix("/") { path.removeLast() }
+        for suffix in ["/photos", "/api"] where path.hasSuffix(suffix) {
+            path.removeLast(suffix.count)
+        }
+        parts.path = path
+        parts.query = nil
+        parts.fragment = nil
+        return parts.url
+    }
+
+    private func request(_ path: String) -> URLRequest {
+        var request = URLRequest(url: URL(string: baseURL.absoluteString + "/api/" + path)!)
+        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        return request
+    }
+
+    private func data(for request: URLRequest) async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        switch status {
+        case 200..<300: return data
+        case 401: throw ImmichError(errorDescription: "The server rejected this API key.")
+        case 403: throw ImmichError(errorDescription: "This API key is missing a permission for that.")
+        default: throw ImmichError(errorDescription: "The server answered with error \(status).")
+        }
+    }
+
+    func checkLogin() async throws {
+        _ = try await data(for: request("users/me"))
+    }
+
+    /// One page of the timeline, newest first. Pass the returned cursor to get the next one.
+    func assets(cursor: String?, notInAlbum: Bool = false) async throws -> (items: [ImmichAsset], next: String?) {
+        struct Response: Decodable {
+            struct Assets: Decodable {
+                let items: [ImmichAsset]
+                let nextCursor: String?
+            }
+            let assets: Assets
+        }
+        var body: [String: Any] = ["size": 1000, "withExif": true]
+        if notInAlbum { body["isNotInAlbum"] = true }
+        if let cursor { body["cursor"] = cursor }
+        var post = request("search/metadata")
+        post.httpMethod = "POST"
+        post.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        post.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let response = try JSONDecoder().decode(Response.self, from: await data(for: post))
+        return (response.assets.items, response.assets.nextCursor)
+    }
+
+    func exif(id: String) async throws -> ImmichExif? {
+        struct Response: Decodable { let exifInfo: ImmichExif? }
+        return try JSONDecoder().decode(Response.self, from: await data(for: request("assets/\(id)"))).exifInfo
+    }
+
+    func original(id: String) async throws -> Data {
+        try await data(for: request("assets/\(id)/original"))
+    }
+
+    func setFavorite(id: String, _ favorite: Bool) async throws {
+        try await send("PUT", "assets/\(id)", ["isFavorite": favorite])
+    }
+
+    /// Moves the photo to Immich's trash; it is not deleted outright.
+    func trash(id: String) async throws {
+        try await send("DELETE", "assets", ["ids": [id], "force": false])
+    }
+
+    private func send(_ method: String, _ path: String, _ body: [String: Any]) async throws {
+        var call = request(path)
+        call.httpMethod = method
+        call.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        call.httpBody = try JSONSerialization.data(withJSONObject: body)
+        _ = try await data(for: call)
+    }
+
+    func albums() async throws -> [ImmichAlbum] {
+        try JSONDecoder().decode([ImmichAlbum].self, from: await data(for: request("albums")))
+    }
+
+    func createAlbum(named name: String, with id: String) async throws {
+        try await send("POST", "albums", ["albumName": name, "assetIds": [id]])
+    }
+
+    func add(id: String, toAlbum album: String) async throws {
+        try await send("PUT", "albums/\(album)/assets", ["ids": [id]])
+    }
+
+    /// Takes the photo out of the timeline; it stays in Immich's archive.
+    func archive(id: String) async throws {
+        try await send("PUT", "assets/\(id)", ["visibility": "archive"])
+    }
+
+    func update(id: String, date: Date) async throws {
+        try await send("PUT", "assets/\(id)", ["dateTimeOriginal": date.formatted(.iso8601)])
+    }
+
+    func update(id: String, latitude: Double, longitude: Double) async throws {
+        try await send("PUT", "assets/\(id)", ["latitude": latitude, "longitude": longitude])
+    }
+
+    func video(id: String) -> AVURLAsset {
+        let playback = request("assets/\(id)/video/playback")
+        // AVFoundation has no public constant for this option.
+        return AVURLAsset(url: playback.url!, options: ["AVURLAssetHTTPHeaderFieldsKey": ["x-api-key": apiKey]])
+    }
+
+    func thumbnail(id: String, size: String = "thumbnail") async throws -> Data {
+        try await data(for: request("assets/\(id)/thumbnail?size=\(size)"))
+    }
+}
+
+@Observable @MainActor
+final class Session {
+    private(set) var client: ImmichClient?
+
+    init() {
+        if let text = UserDefaults.standard.string(forKey: "serverURL"),
+           let url = URL(string: text), let key = Keychain.read() {
+            client = ImmichClient(baseURL: url, apiKey: key)
+        }
+    }
+
+    func logIn(server: String, apiKey: String) async throws {
+        guard let url = ImmichClient.normalize(server) else {
+            throw ImmichError(errorDescription: "That server address doesn't look right.")
+        }
+        let candidate = ImmichClient(baseURL: url, apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        try await candidate.checkLogin()
+        try Keychain.save(candidate.apiKey)
+        UserDefaults.standard.set(url.absoluteString, forKey: "serverURL")
+        client = candidate
+    }
+
+    func logOut() {
+        Keychain.delete()
+        client = nil
+    }
+}
+
+enum Keychain {
+    private static let query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword,
+        kSecAttrService: "ImmichPhotos.apiKey",
+    ]
+
+    static func save(_ value: String) throws {
+        delete()
+        var item = query
+        item[kSecValueData] = Data(value.utf8)
+        item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlock
+        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
+            throw ImmichError(errorDescription: "Couldn't save the API key to the Keychain.")
+        }
+    }
+
+    static func read() -> String? {
+        var item = query
+        item[kSecReturnData] = true
+        var result: AnyObject?
+        guard SecItemCopyMatching(item as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func delete() {
+        SecItemDelete(query as CFDictionary)
+    }
+}
