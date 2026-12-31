@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.2",
+          "buildVersion": "4",
+          "date": "2026-12-31",
+          "localizedDescription": "The delete button now morphs into its confirmation, and photos sit between the bars until you tap for full screen.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.2/ImmichPhotos.ipa",
+          "size": 7477661,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.1",
           "buildVersion": "2",
           "date": "2026-12-31",
@@ -27,11 +36,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.1",
+      "version": "0.2",
       "versionDate": "2026-12-31",
-      "versionDescription": "First release",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.1/ImmichPhotos.ipa",
-      "size": 7468772
+      "versionDescription": "The delete button now morphs into its confirmation, and photos sit between the bars until you tap for full screen.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.2/ImmichPhotos.ipa",
+      "size": 7477661
     }
   ],
   "news": []
