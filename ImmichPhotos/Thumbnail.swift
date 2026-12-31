@@ -18,6 +18,31 @@ struct Thumbnail: View {
 
     @State private var image: UIImage?
 
+    /// The last picture loaded for an item, to animate with before anything bigger is ready.
+    static func cached(_ id: String) -> UIImage? { cache.object(forKey: id as NSString) }
+
+    /// The small picture, fetched if the grid hasn't loaded it yet.
+    static func load(_ item: LibraryItem, client: ImmichClient) async -> UIImage? {
+        if let image = cached(item.id) { return image }
+        var image: UIImage?
+        switch item.source {
+        case .device(let asset):
+            let options = PHImageRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.deliveryMode = .highQualityFormat
+            image = await withCheckedContinuation { done in
+                PHImageManager.default().requestImage(
+                    for: asset, targetSize: CGSize(width: 500, height: 500), contentMode: .aspectFill, options: options
+                ) { image, _ in done.resume(returning: image) }
+            }
+        case .server(let id):
+            guard let data = try? await client.thumbnail(id: id) else { break }
+            image = await UIImage(data: data)?.byPreparingForDisplay()
+        }
+        if let image { cache.setObject(image, forKey: item.id as NSString) }
+        return image
+    }
+
     var body: some View {
         Color(fit ? .systemBackground : .secondarySystemBackground)
             .aspectRatio(aspect, contentMode: .fit)
@@ -33,7 +58,11 @@ struct Thumbnail: View {
 
     private func load() async {
         let key = "\(item.id)-\(Int(pixels))" as NSString
-        if let cached = cache.object(forKey: key) { image = cached; return }
+        if let cached = cache.object(forKey: key) {
+            image = cached
+            store(cached, item.id as NSString)
+            return
+        }
         switch item.source {
         case .device(let asset):
             let options = PHImageRequestOptions()
@@ -42,6 +71,7 @@ struct Thumbnail: View {
             let size = CGSize(width: pixels, height: pixels)
             for await next in Self.images(for: asset, size: size, options: options) {
                 image = next.image
+                store(next.image, item.id as NSString)
                 if !next.degraded { store(next.image, key) }
             }
         case .server(let id):
@@ -50,6 +80,7 @@ struct Thumbnail: View {
                   let loaded = await UIImage(data: data)?.byPreparingForDisplay() else { return }
             image = loaded
             store(loaded, key)
+            store(loaded, item.id as NSString)
         }
     }
 

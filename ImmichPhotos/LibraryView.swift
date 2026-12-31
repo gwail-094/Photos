@@ -22,7 +22,9 @@ struct LibraryView: View {
     @State private var dating: LibraryItem?
     @State private var locating: LibraryItem?
     @State private var actionError: String?
-    @Namespace private var zoom
+    /// Where each thumbnail is on screen, for the viewer to fly from and back to.
+    @State private var frames = Frames()
+    @State private var lifted: String?
 
     // Where the grid is, for the header and for drag selection.
     @State private var position = ScrollPosition()
@@ -37,6 +39,7 @@ struct LibraryView: View {
     private let steps = [1, 3, 5, 7]
 
     private struct Opened: Identifiable { let id: String }
+    private final class Frames { var byID: [String: CGRect] = [:] }
 
     private struct Drag {
         let anchor: Int
@@ -123,11 +126,12 @@ struct LibraryView: View {
                 act { try await store.hide(item) }
             }
         }
-        .confirmationDialog(
-            "This photo is only on Immich.", isPresented: present($trashing), titleVisibility: .visible,
-            presenting: trashing
-        ) { item in
-            Button("Move to Immich Trash", role: .destructive) { act { try await store.delete(item) } }
+        .confirmationDialog("", isPresented: present($trashing), titleVisibility: .hidden, presenting: trashing) { item in
+            Button(item.isVideo ? "Delete Video" : "Delete Photo", role: .destructive) {
+                act { try await store.delete(item) }
+            }
+        } message: { item in
+            Text("This \(item.isVideo ? "video" : "photo") will be deleted from the library. It will be in the Immich Trash.")
         }
         .alert("New Album", isPresented: present($albumFor), presenting: albumFor) { item in
             TextField("Name", text: $albumName)
@@ -142,8 +146,18 @@ struct LibraryView: View {
             Text(actionError ?? "")
         }
         .fullScreenCover(item: $opened) { opened in
-            PhotoViewer(store: store, client: client, start: opened.id)
-                .navigationTransition(.zoom(sourceID: opened.id, in: zoom))
+            PhotoViewer(store: store, client: client, start: opened.id) { id in
+                frames.byID[id]
+            } onShowing: { id in
+                lifted = id
+                if frames.byID[id] == nil { position.scrollTo(id: id, anchor: .center) }
+            } onClose: {
+                withoutAnimation {
+                    self.opened = nil
+                    lifted = nil
+                }
+            }
+            .presentationBackground(.clear)
         }
         .safeAreaBar(edge: .top) {
             header(overPhotos: overPhotos)
@@ -193,6 +207,17 @@ struct LibraryView: View {
             .overlay {
                 if selecting && selected.contains(item.id) { Color.white.opacity(0.25) }
             }
+            // A shadow rising from the bottom edge, under the icon and the video length.
+            .overlay(alignment: .bottom) {
+                if item.isVideo || store.syncSymbol(for: item) != nil {
+                    LinearGradient(stops: [.init(color: .clear, location: 0),
+                                           .init(color: .black.opacity(0.12), location: 0.45),
+                                           .init(color: .black.opacity(0.5), location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: columnCount > 3 ? 28 : 48)
+                        .allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
                 if selecting && selected.contains(item.id) {
                     Image(systemName: "checkmark.circle.fill")
@@ -200,7 +225,12 @@ struct LibraryView: View {
                         .foregroundStyle(.white, .blue)
                         .font(.title3)
                         .padding(6)
-                } else if item.isVideo {
+                } else if let symbol = store.syncSymbol(for: item) {
+                    syncBadge(symbol)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if item.isVideo {
                     Text(Duration.seconds(item.seconds).formatted(.time(pattern: .minuteSecond)))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
@@ -212,10 +242,39 @@ struct LibraryView: View {
                 }
             }
             .onTapGesture {
-                guard selecting else { opened = Opened(id: item.id); return }
+                guard selecting else { withoutAnimation { opened = Opened(id: item.id) }; return }
                 if selected.remove(item.id) == nil { selected.insert(item.id) }
             }
-            .matchedTransitionSource(id: item.id, in: zoom)
+            // Its picture is in the viewer while this is open.
+            .opacity(lifted == item.id ? 0 : 1)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.byID[item.id] = $0 }
+            .onDisappear { frames.byID[item.id] = nil }
+    }
+
+    /// A white icon. The fade under it keeps it readable on any photo.
+    private func syncBadge(_ symbol: String) -> some View {
+        // Smaller in the denser grids, where a full-size icon would cover the photo.
+        let small = columnCount > 3
+        return Image(systemName: symbol)
+            .font(.system(size: small ? 9 : 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(small ? 3 : 6)
+            .allowsHitTesting(false)
+            .accessibilityLabel(Self.syncLabels[symbol] ?? "")
+    }
+
+    private static let syncLabels = [
+        "checkmark.icloud.fill": "Only on Immich",
+        "externaldrive.fill": "On Immich and this iPhone",
+        "icloud.dashed": "Not on Immich yet",
+        "xmark.icloud.fill": "Immich couldn't be checked",
+    ]
+
+    /// The viewer animates itself, so the system's cover animation is switched off.
+    private func withoutAnimation(_ change: () -> Void) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction, change)
     }
 
     // MARK: Long-press menu
@@ -366,13 +425,14 @@ struct LibraryView: View {
             if store.isLoading || store.isFiltering { ProgressView().padding(.top, 12) }
             FilterMenu(store: store, columnCount: $columnCount, aspectGrid: $aspectGrid,
                        steps: steps, zoom: zoomGrid, signOut: session.logOut)
-            Button(selecting ? "Cancel" : "Select") {
+            Button {
                 selecting.toggle()
                 selected = []
                 endDrag()
+            } label: {
+                Text(selecting ? "Cancel" : "Select").frame(height: 30).padding(.horizontal, 4)
             }
             .buttonStyle(.glass)
-            .controlSize(.large)
         }
         .padding(.horizontal)
     }

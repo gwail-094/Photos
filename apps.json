@@ -1,0 +1,23 @@
+{
+  "name": "Photos",
+  "identifier": "io.github.gwail-094.photos",
+  "apps": [
+    {
+      "name": "ImmichPhotos",
+      "bundleIdentifier": "com.arditsejdiu.ImmichPhotos",
+      "developerName": "gwail-094",
+      "subtitle": "Your iPhone and Immich photos in one library",
+      "localizedDescription": "A SwiftUI app that looks and works like Apple's Photos app, backed by an Immich server. Requires iOS 27. Sign in with your server address and an API key.",
+      "iconURL": "https://raw.githubusercontent.com/gwail-094/Photos/main/icon.png",
+      "tintColor": "#0A84FF",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
+        }
+      }
+    }
+  ],
+  "news": []
+}

@@ -9,9 +9,11 @@ struct MediaPage: View {
     let isCurrent: Bool
     let onTap: () -> Void
     let onZoom: () -> Void
+    var onZoomed: (Bool) -> Void = { _ in }
 
     @State private var image: UIImage?
     @State private var player: AVPlayer?
+    @State private var hasOriginal = false
 
     var body: some View {
         Group {
@@ -20,21 +22,55 @@ struct MediaPage: View {
                     VideoPlayer(player: player)
                         .padding(.top, 125)
                         .padding(.bottom, 180)
+                } else if let small = Thumbnail.cached(item.id) {
+                    Image(uiImage: small).resizable().scaledToFit()
+                        .padding(.top, 125)
+                        .padding(.bottom, 180)
                 } else {
                     ProgressView()
                 }
-            } else if let image {
-                ZoomableImage(image: image, onTap: onTap, onZoom: onZoom)
+            } else if let image = image ?? Thumbnail.cached(item.id) {
+                ZoomableImage(image: image, onTap: onTap, onZoom: onZoom, onZoomed: onZoomed)
             } else {
                 ProgressView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await load() }
+        // The original is large, so only the photo being looked at gets it.
+        .task(id: isCurrent) {
+            if isCurrent && !item.isVideo { await loadOriginal() }
+        }
         .onChange(of: isCurrent) { _, current in
             if !current { player?.pause() }
         }
         .onDisappear { player?.pause() }
+    }
+
+    /// Full resolution, replacing the screen-sized picture.
+    private func loadOriginal() async {
+        guard !hasOriginal else { return }
+        var original: UIImage?
+        switch item.source {
+        case .device(let asset):
+            original = await request(asset, size: PHImageManagerMaximumSize)
+        case .server(let id):
+            if let data = try? await client.original(id: id) { original = UIImage(data: data) }
+        }
+        guard let original = await original?.byPreparingForDisplay(), !Task.isCancelled else { return }
+        image = original
+        hasOriginal = true
+    }
+
+    private func request(_ asset: PHAsset, size: CGSize) async -> UIImage? {
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .highQualityFormat
+        return await withCheckedContinuation { done in
+            PHImageManager.default().requestImage(for: asset, targetSize: size, contentMode: .aspectFit, options: options) {
+                image, _ in done.resume(returning: image)
+            }
+        }
     }
 
     private func load() async {
@@ -50,21 +86,15 @@ struct MediaPage: View {
                 }
                 if let playerItem { player = AVPlayer(playerItem: playerItem) }
             } else {
-                let options = PHImageRequestOptions()
-                options.isNetworkAccessAllowed = true
-                options.deliveryMode = .highQualityFormat
-                image = await withCheckedContinuation { done in
-                    PHImageManager.default().requestImage(
-                        for: asset, targetSize: CGSize(width: 2500, height: 2500),
-                        contentMode: .aspectFit, options: options
-                    ) { image, _ in done.resume(returning: image) }
-                }
+                let screen = await request(asset, size: CGSize(width: 1500, height: 1500))
+                if !hasOriginal { image = screen }
             }
         case .server(let id):
             if item.isVideo {
                 player = AVPlayer(playerItem: AVPlayerItem(asset: client.video(id: id)))
             } else if let data = try? await client.thumbnail(id: id, size: "preview") {
-                image = UIImage(data: data)
+                let screen = await UIImage(data: data)?.byPreparingForDisplay()
+                if !hasOriginal { image = screen }
             }
         }
     }
@@ -75,19 +105,31 @@ struct ZoomableImage: UIViewRepresentable {
     let image: UIImage
     let onTap: () -> Void
     let onZoom: () -> Void
+    let onZoomed: (Bool) -> Void
 
     func makeUIView(context: Context) -> ZoomView { ZoomView() }
 
     func updateUIView(_ view: ZoomView, context: Context) {
         view.onTap = onTap
         view.onZoom = onZoom
-        view.imageView.image = image
+        view.onZoomed = onZoomed
+        guard view.imageView.image !== image else { return }
+        // Cross-fade from the small picture to the sharper one.
+        if view.imageView.image == nil {
+            view.imageView.image = image
+        } else {
+            UIView.transition(with: view.imageView, duration: 0.2,
+                              options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                view.imageView.image = image
+            }
+        }
     }
 
     final class ZoomView: UIScrollView, UIScrollViewDelegate {
         let imageView = UIImageView()
         var onTap: () -> Void = {}
         var onZoom: () -> Void = {}
+        var onZoomed: (Bool) -> Void = { _ in }
         private var laidOut = CGSize.zero
 
         init() {
@@ -127,6 +169,10 @@ struct ZoomableImage: UIViewRepresentable {
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            onZoomed(scale > 1.01)
+        }
 
         // Get the bars out of the way while looking closely.
         func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { onZoom() }

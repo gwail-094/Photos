@@ -31,6 +31,9 @@ struct ImmichExif: Decodable {
     let focalLength: Double?
     let exposureTime: String?
     let iso: Int?
+    let latitude: Double?
+    let longitude: Double?
+    let description: String?
 }
 
 struct ImmichAlbum: Decodable, Identifiable {
@@ -152,6 +155,10 @@ struct ImmichClient {
 
     func update(id: String, latitude: Double, longitude: Double) async throws {
         try await send("PUT", "assets/\(id)", ["latitude": latitude, "longitude": longitude])
+    }
+
+    func setCaption(id: String, _ text: String) async throws {
+        try await send("PUT", "assets/\(id)", ["description": text])
     }
 
     func video(id: String) -> AVURLAsset {

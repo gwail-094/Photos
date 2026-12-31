@@ -43,7 +43,7 @@ struct LocationSheet: View {
                 .overlay {
                     Image(systemName: "mappin")
                         .font(.largeTitle)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.blue)
                         .offset(y: -17)
                         .allowsHitTesting(false)
                 }

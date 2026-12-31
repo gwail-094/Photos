@@ -1,22 +1,198 @@
 // !$*UTF8*$!
 {
- archiveVersion = 1; classes = {}; objectVersion = 77;
- objects = {
-  A1 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = ImmichPhotos.app; sourceTree = BUILT_PRODUCTS_DIR; };
-  A2 = {isa = PBXFileSystemSynchronizedRootGroup; path = ImmichPhotos; sourceTree = "<group>"; };
-  A3 = {isa = PBXGroup; children = (A2, A4); sourceTree = "<group>"; };
-  A4 = {isa = PBXGroup; children = (A1); name = Products; sourceTree = "<group>"; };
-  B1 = {isa = PBXSourcesBuildPhase; files = (); };
-  B2 = {isa = PBXFrameworksBuildPhase; files = (); };
-  B3 = {isa = PBXResourcesBuildPhase; files = (); };
-  T1 = {isa = PBXNativeTarget; buildConfigurationList = L2; buildPhases = (B1, B2, B3); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (A2); name = ImmichPhotos; productName = ImmichPhotos; productReference = A1; productType = "com.apple.product-type.application"; };
-  P1 = {isa = PBXProject; buildConfigurationList = L1; mainGroup = A3; productRefGroup = A4; projectDirPath = ""; projectRoot = ""; targets = (T1); };
-  C1 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 27.0; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ONLY_ACTIVE_ARCH = YES; DEBUG_INFORMATION_FORMAT = dwarf; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; }; };
-  C2 = {isa = XCBuildConfiguration; name = Release; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 27.0; SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule; }; };
-  C3 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {PRODUCT_NAME = ImmichPhotos; PRODUCT_BUNDLE_IDENTIFIER = com.arditsejdiu.ImmichPhotos; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = Info.plist; TARGETED_DEVICE_FAMILY = 1; MARKETING_VERSION = 0.1; CURRENT_PROJECT_VERSION = 1; }; };
-  C4 = {isa = XCBuildConfiguration; name = Release; buildSettings = {PRODUCT_NAME = ImmichPhotos; PRODUCT_BUNDLE_IDENTIFIER = com.arditsejdiu.ImmichPhotos; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = Info.plist; TARGETED_DEVICE_FAMILY = 1; MARKETING_VERSION = 0.1; CURRENT_PROJECT_VERSION = 1; }; };
-  L1 = {isa = XCConfigurationList; buildConfigurations = (C1, C2); defaultConfigurationName = Release; };
-  L2 = {isa = XCConfigurationList; buildConfigurations = (C3, C4); defaultConfigurationName = Release; };
- };
- rootObject = P1;
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXFileReference section */
+		A1 /* ImmichPhotos.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = ImmichPhotos.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		A2 /* ImmichPhotos */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ImmichPhotos;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A3 = {
+			isa = PBXGroup;
+			children = (
+				A2 /* ImmichPhotos */,
+				A4 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A4 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A1 /* ImmichPhotos.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		T1 /* ImmichPhotos */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L2 /* Build configuration list for PBXNativeTarget "ImmichPhotos" */;
+			buildPhases = (
+				B1 /* Sources */,
+				B2 /* Frameworks */,
+				B3 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A2 /* ImmichPhotos */,
+			);
+			name = ImmichPhotos;
+			productName = ImmichPhotos;
+			productReference = A1 /* ImmichPhotos.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		P1 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+			};
+			buildConfigurationList = L1 /* Build configuration list for PBXProject "ImmichPhotos" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A3;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A4 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				T1 /* ImmichPhotos */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B3 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		C1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		C2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		C3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = App;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = A7N9P2226V;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Shows the photos on this iPhone next to your Immich library.";
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.arditsejdiu.ImmichPhotos;
+				PRODUCT_NAME = ImmichPhotos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		C4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = App;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = A7N9P2226V;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Shows the photos on this iPhone next to your Immich library.";
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.arditsejdiu.ImmichPhotos;
+				PRODUCT_NAME = ImmichPhotos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		L1 /* Build configuration list for PBXProject "ImmichPhotos" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C1 /* Debug */,
+				C2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		L2 /* Build configuration list for PBXNativeTarget "ImmichPhotos" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C3 /* Debug */,
+				C4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = P1 /* Project object */;
 }

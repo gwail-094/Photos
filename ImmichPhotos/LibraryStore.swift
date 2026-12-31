@@ -21,6 +21,8 @@ struct LibraryItem: Identifiable {
     var twin: String? = nil
     /// Only set for server photos; looking it up for every iPhone photo is slow.
     var fileName: String? = nil
+    /// The city Immich knows for it. iPhone photos without an Immich copy are looked up when viewed.
+    var city: String? = nil
 
     var isOnDevice: Bool { if case .device = source { true } else { false } }
 }
@@ -96,6 +98,14 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
 
     init(client: ImmichClient) {
         self.client = client
+    }
+
+    /// Where the photo lives, as the icon in the corner of its thumbnail.
+    func syncSymbol(for item: LibraryItem) -> String? {
+        guard item.isOnDevice else { return "checkmark.icloud.fill" }  // only on Immich
+        if item.twin != nil { return "externaldrive.fill" }             // on Immich and still on the iPhone
+        if serverError != nil { return "xmark.icloud.fill" }            // Immich couldn't be checked
+        return isLoading ? nil : "icloud.dashed"                        // not on Immich yet
     }
 
     func load() async {
@@ -262,6 +272,8 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                 .append((index, stem(asset.originalFileName)))
         }
 
+        let cities = Dictionary(server.compactMap { asset in asset.exifInfo?.city.map { (asset.id, $0) } },
+                                uniquingKeysWith: { first, _ in first })
         var duplicates = Set<Int>()
         var result: [LibraryItem] = []
         for asset in device {
@@ -280,7 +292,8 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                 isVideo: asset.mediaType == .video, seconds: Int(asset.duration),
                 isFavorite: asset.isFavorite, isEdited: asset.hasAdjustments,
                 isScreenshot: asset.mediaSubtypes.contains(.photoScreenshot),
-                aspect: CGFloat(max(asset.pixelWidth, 1)) / CGFloat(max(asset.pixelHeight, 1)), twin: twin))
+                aspect: CGFloat(max(asset.pixelWidth, 1)) / CGFloat(max(asset.pixelHeight, 1)), twin: twin,
+                city: twin == nil ? nil : cities[twin!]))
         }
         for (index, asset) in server.enumerated() where !duplicates.contains(index) {
             let camera = asset.exifInfo?.make?.isEmpty == false
@@ -294,7 +307,7 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                 // Immich has no screenshot flag, so go by the file.
                 isScreenshot: name.contains("screenshot") || (name.hasSuffix(".png") && !camera),
                 aspect: CGFloat(max(asset.width ?? 1, 1)) / CGFloat(max(asset.height ?? 1, 1)),
-                fileName: asset.originalFileName))
+                fileName: asset.originalFileName, city: asset.exifInfo?.city))
         }
         return result.sorted { $0.date < $1.date }
     }
