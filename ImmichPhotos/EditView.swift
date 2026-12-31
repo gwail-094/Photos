@@ -1,7 +1,7 @@
 import CoreImage
 import SwiftUI
 
-/// Cropping, turning and straightening, laid out as in Photos.
+/// Adjusting, filtering and cropping, laid out as in Photos.
 struct EditView: View {
     let item: LibraryItem
     let store: LibraryStore
@@ -9,22 +9,34 @@ struct EditView: View {
     let close: () -> Void
 
     enum Dial: CaseIterable { case straighten, vertical, horizontal }
+    private enum Tool { case adjust, filters, crop }
 
-    private enum Ratio: String, CaseIterable {
-        case original = "Original", freeform = "Freeform", square = "Square"
-        case r16 = "9:16", r10 = "8:10", r7 = "5:7", r4 = "3:4", r5 = "3:5", r3 = "2:3"
+    private enum Ratio: CaseIterable {
+        case original, freeform, square, wallpaper, r16x9, r5x4, r7x5, r4x3, r5x3, r3x2
 
-        /// Short side over long side.
-        var value: Double? {
+        /// The two numbers of the ratio, long side first.
+        var sides: (Int, Int)? {
             switch self {
-            case .original, .freeform: nil
-            case .square: 1
-            case .r16: 9.0 / 16
-            case .r10: 0.8
-            case .r7: 5.0 / 7
-            case .r4: 0.75
-            case .r5: 0.6
-            case .r3: 2.0 / 3
+            case .original, .freeform, .square, .wallpaper: nil
+            case .r16x9: (16, 9)
+            case .r5x4: (5, 4)
+            case .r7x5: (7, 5)
+            case .r4x3: (4, 3)
+            case .r5x3: (5, 3)
+            case .r3x2: (3, 2)
+            }
+        }
+
+        /// Whether it can be turned on its side.
+        var turns: Bool { self == .original || sides != nil }
+
+        func name(landscape: Bool) -> String {
+            switch self {
+            case .original: "ORIGINAL"
+            case .freeform: "FREEFORM"
+            case .square: "SQUARE"
+            case .wallpaper: "WALLPAPER"
+            default: sides.map { landscape ? "\($0.0):\($0.1)" : "\($0.1):\($0.0)" } ?? ""
             }
         }
     }
@@ -35,6 +47,24 @@ struct EditView: View {
     @State private var recipe = EditRecipe()
     @State private var picture: UIImage?
     @State private var ratio = Ratio.freeform
+    /// Whether the dials have made way for the aspect ratios.
+    @State private var choosingRatio = false
+    /// Which way round the chosen ratio goes.
+    @State private var landscape = false
+    @State private var notice: String?
+    @State private var notices = 0
+    @State private var tool = Tool.adjust
+    /// The adjustment in the middle of the strip, by name, or "auto".
+    @State private var adjusting: String? = "auto"
+    /// What Auto sets at its usual strength, worked out when first needed.
+    @State private var autoValues: [String: Double]?
+    /// The filter in the middle of the strip, by name; "" is the original.
+    @State private var centered: String? = ""
+    @State private var previews: [String: UIImage] = [:]
+    @State private var fading = false
+    /// Every state since opening, for undo and redo.
+    @State private var history: [EditRecipe] = []
+    @State private var step = 0
     @State private var dial = Dial.straighten
     @State private var turning = false
     /// The crop when a drag began. The picture holds still until it ends.
@@ -43,6 +73,8 @@ struct EditView: View {
     @State private var error: String?
     @State private var confirmCopy = false
 
+    /// A finger is still changing something.
+    private var busy: Bool { held != nil || turning || fading }
     private var changed: Bool { source != nil && recipe != source?.recipe }
     /// Immich can't store this change on the photo itself.
     private var needsCopy: Bool { !item.isOnDevice && !recipe.fitsImmich }
@@ -60,11 +92,16 @@ struct EditView: View {
         .task { await load() }
         .onChange(of: recipe) { old, new in
             var a = old, b = new
-            a.crop = .zero
-            b.crop = .zero
+            // The vignette follows the crop, so then it does matter.
+            if new[.vignette] == 0 {
+                a.crop = .zero
+                b.crop = .zero
+            }
             if a != b { draw() }
+            if !busy { record() }
         }
-        .confirmationDialog("Immich can't store straighten or perspective on a photo. The original stays as it is.",
+        .onChange(of: busy) { if !busy { record() } }
+        .confirmationDialog("Immich can't store straighten, perspective, adjustments or filters on a photo. The original stays as it is.",
                             isPresented: $confirmCopy, titleVisibility: .visible) {
             Button("Save as New Photo", action: save)
         }
@@ -81,7 +118,12 @@ struct EditView: View {
             let shrink = min(1, 1600 / max(loaded.image.extent.width, loaded.image.extent.height))
             small = loaded.image.transformed(by: .init(scaleX: shrink, y: shrink))
             recipe = loaded.recipe
+            history = [loaded.recipe]
+            centered = loaded.recipe.look?.rawValue ?? ""
             source = loaded
+            let turned = loaded.recipe.turns % 2 == 1
+            let size = loaded.image.extent.size
+            landscape = (turned ? size.height : size.width) > (turned ? size.width : size.height)
             draw()
         } catch {
             self.error = error.localizedDescription
@@ -91,6 +133,18 @@ struct EditView: View {
     private func draw() {
         guard let small else { return }
         picture = EditSource.picture(recipe.straightened(small))
+    }
+
+    private func record() {
+        guard source != nil, history.indices.contains(step), recipe != history[step] else { return }
+        history = Array(history[...step]) + [recipe]
+        step += 1
+    }
+
+    private func go(to index: Int) {
+        step = index
+        recipe = history[index]
+        withAnimation { centered = recipe.look?.rawValue ?? "" }
     }
 
     private func done() {
@@ -125,50 +179,93 @@ struct EditView: View {
                     .foregroundStyle(changed ? .black : .secondary)
                     .disabled(!changed || saving)
             }
-            HStack {
-                HStack(spacing: 22) {
-                    Button("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
-                        recipe.flip()
-                    }
-                    Button("Rotate", systemImage: "rotate.left") {
-                        recipe.rotateLeft()
-                        ratio = .freeform
-                    }
-                }
-                .modifier(Pill())
-                Spacer()
-                if source != nil && recipe != EditRecipe() {
-                    Button("RESET") {
-                        recipe = EditRecipe()
-                        ratio = .freeform
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.yellow, in: .rect(cornerRadius: 4))
-                    Spacer()
-                }
-                HStack(spacing: 22) {
-                    Menu("Aspect Ratio", systemImage: "aspectratio") {
-                        ForEach(Ratio.allCases, id: \.self) { choice in
-                            Button {
-                                use(choice)
-                            } label: {
-                                if choice == ratio { Label(choice.rawValue, systemImage: "checkmark") } else { Text(choice.rawValue) }
-                            }
-                        }
-                    }
-                    Menu("More", systemImage: "ellipsis") {
-                        // Markup isn't built yet.
-                        Button("Markup", systemImage: "pencil.tip.crop.circle") {}.disabled(true)
-                    }
-                }
-                .modifier(Pill())
+            Group {
+                if tool == .crop { cropButtons } else { toneButtons }
             }
             .disabled(source == nil)
         }
         .padding(.horizontal)
+        .opacity(fading ? 0 : 1)
+    }
+
+    private var cropButtons: some View {
+        HStack {
+            HStack(spacing: 22) {
+                Button("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                    recipe.flip()
+                }
+                Button("Rotate", systemImage: "rotate.left") {
+                    recipe.rotateLeft()
+                    ratio = .freeform
+                    landscape.toggle()
+                }
+            }
+            .modifier(Pill())
+            Spacer()
+            if source != nil && !sameShape(recipe, EditRecipe()) {
+                Button("RESET") {
+                    var fresh = EditRecipe()
+                    (fresh.look, fresh.amount) = (recipe.look, recipe.amount)
+                    (fresh.adjustments, fresh.auto) = (recipe.adjustments, recipe.auto)
+                    recipe = fresh
+                    ratio = .freeform
+                    if let size = source?.image.extent.size { landscape = size.width > size.height }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.yellow, in: .rect(cornerRadius: 4))
+                Spacer()
+            }
+            HStack(spacing: 22) {
+                Button("Aspect Ratio", systemImage: choosingRatio ? "aspectratio.fill" : "aspectratio") {
+                    withAnimation(.easeInOut(duration: 0.2)) { choosingRatio.toggle() }
+                }
+                Menu("More", systemImage: "ellipsis") {
+                    // Markup isn't built yet.
+                    Button("Markup", systemImage: "pencil.tip.crop.circle") {}.disabled(true)
+                }
+            }
+            .modifier(Pill())
+        }
+    }
+
+    private var toneButtons: some View {
+        HStack {
+            HStack(spacing: 22) {
+                Button("Undo", systemImage: "arrow.uturn.backward") { go(to: step - 1) }
+                    .disabled(step == 0)
+                    .opacity(step == 0 ? 0.35 : 1)
+                Button("Redo", systemImage: "arrow.uturn.forward") { go(to: step + 1) }
+                    .disabled(step + 1 >= history.count)
+                    .opacity(step + 1 >= history.count ? 0.35 : 1)
+            }
+            .modifier(Pill())
+            Spacer()
+            Text(tool == .adjust ? "ADJUST" : "FILTERS").font(.footnote).foregroundStyle(.secondary)
+            Spacer()
+            HStack(spacing: 22) {
+                // Markup isn't built yet.
+                Button("Markup", systemImage: "pencil.tip.crop.circle") {}
+                    .disabled(true)
+                    .opacity(0.35)
+                Menu("More", systemImage: "ellipsis") {
+                    Button("Revert to Original") {
+                        recipe = EditRecipe()
+                        ratio = .freeform
+                        withAnimation { centered = "" }
+                    }
+                    .disabled(recipe == EditRecipe())
+                }
+            }
+            .modifier(Pill())
+        }
+    }
+
+    private func sameShape(_ a: EditRecipe, _ b: EditRecipe) -> Bool {
+        a.mirrored == b.mirrored && a.turns == b.turns && a.straighten == b.straighten
+            && a.vertical == b.vertical && a.horizontal == b.horizontal && a.crop == b.crop
     }
 
     // MARK: The picture and its frame
@@ -179,7 +276,45 @@ struct EditView: View {
         return picture.size.width / picture.size.height
     }
 
-    private var canvas: some View {
+    /// The kept part of the picture, as it will be saved.
+    private func cut(_ image: UIImage) -> UIImage {
+        guard let whole = image.cgImage else { return image }
+        let part = CGRect(x: recipe.crop.minX * Double(whole.width), y: recipe.crop.minY * Double(whole.height),
+                          width: recipe.crop.width * Double(whole.width), height: recipe.crop.height * Double(whole.height))
+        return whole.cropping(to: part).map { UIImage(cgImage: $0) } ?? image
+    }
+
+    @ViewBuilder private var canvas: some View {
+        if tool == .crop { cropCanvas } else { toneCanvas }
+    }
+
+    private var toneCanvas: some View {
+        GeometryReader { _ in
+            if let picture {
+                Image(uiImage: cut(picture))
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .overlay(alignment: .bottom) {
+                        Text(badge)
+                            .font(.caption)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.black.opacity(0.45), in: .rect(cornerRadius: 5))
+                            .padding(.bottom, 10)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(.vertical, 12)
+    }
+
+    /// What the dial underneath is changing.
+    private var badge: String {
+        if tool == .filters { return recipe.look?.name ?? "ORIGINAL" }
+        return Adjustment(rawValue: adjusting ?? "")?.name ?? "AUTO"
+    }
+
+    private var cropCanvas: some View {
         GeometryReader { proxy in
             if let picture {
                 let area = CGRect(origin: .zero, size: proxy.size).insetBy(dx: 36, dy: 20)
@@ -203,6 +338,16 @@ struct EditView: View {
                     CropFrame(frame: frame, lines: turning ? 8 : held == nil ? 0 : 2)
                         .allowsHitTesting(false)
                     handles(frame, fitted: fitted)
+                    if ratio != .freeform {
+                        Button("Unlock Aspect Ratio", systemImage: "lock.fill") { use(.freeform) }
+                            .labelStyle(.iconOnly)
+                            .foregroundStyle(.white)
+                            .shadow(radius: 3)
+                            .frame(width: 36, height: 36)
+                            .contentShape(.rect)
+                            .position(x: frame.maxX - 34, y: frame.minY + 34)
+                            .transition(.opacity)
+                    }
                 }
                 .contentShape(.rect)
                 .gesture(move(fitted))
@@ -211,6 +356,22 @@ struct EditView: View {
             }
         }
         .clipped()
+        .overlay(alignment: .top) {
+            if let notice {
+                Text(notice)
+                    .font(.caption)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.7), in: .rect(cornerRadius: 6))
+                    .padding(.top, 44)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .task(id: notices) {
+            guard notice != nil, (try? await Task.sleep(for: .seconds(1.8))) != nil else { return }
+            withAnimation { notice = nil }
+        }
     }
 
     /// Where the whole picture goes so that the kept part fills the space.
@@ -285,7 +446,7 @@ struct EditView: View {
         if down < 0 { top = min(max(top + move.height, 0), bottom - smallest) }
         if down > 0 { bottom = max(min(bottom + move.height, 1), top + smallest) }
         var crop = CGRect(x: left, y: top, width: right - left, height: bottom - top)
-        guard let wanted = fixedShape(for: start) else { return crop }
+        guard let wanted = fixedShape else { return crop }
 
         // Keep the chosen shape: the dragged side leads, the other follows.
         let perHeight = wanted / shape
@@ -300,27 +461,71 @@ struct EditView: View {
         return crop
     }
 
-    /// The width over height a crop has to keep, if any.
-    private func fixedShape(for crop: CGRect) -> Double? {
-        if ratio == .original { return shape }
-        guard let value = ratio.value else { return nil }
-        // The long side of the ratio goes along the long side of the frame.
-        return crop.width * shape >= crop.height ? 1 / value : value
+    /// The width over height the crop has to keep, if any.
+    private var fixedShape: Double? {
+        switch ratio {
+        case .freeform: return nil
+        case .square: return 1
+        case .wallpaper:
+            let screen = UIScreen.main.bounds.size
+            return min(screen.width, screen.height) / max(screen.width, screen.height)
+        case .original: return (shape > 1) == landscape ? shape : 1 / shape
+        default:
+            guard let sides = ratio.sides else { return nil }
+            let long = Double(sides.0) / Double(sides.1)
+            return landscape ? long : 1 / long
+        }
     }
 
+    /// Locks the frame to a shape, or lets it go.
     private func use(_ choice: Ratio) {
-        ratio = choice
-        guard choice != .freeform else { return }
-        let wanted = fixedShape(for: CGRect(x: 0, y: 0, width: 1, height: 1)) ?? shape
-        let width = min(1, wanted / shape), height = min(1, shape / wanted)
+        let wasLocked = ratio != .freeform
         withAnimation(.easeInOut(duration: 0.25)) {
-            recipe.crop = CGRect(x: (1 - width) / 2, y: (1 - height) / 2, width: width, height: height)
+            ratio = choice
+            if let wanted = fixedShape {
+                let width = min(1, wanted / shape), height = min(1, shape / wanted)
+                recipe.crop = CGRect(x: (1 - width) / 2, y: (1 - height) / 2, width: width, height: height)
+            }
+            if choice != .freeform || wasLocked {
+                notice = choice == .freeform ? "ASPECT RATIO UNLOCKED" : "ASPECT RATIO LOCKED"
+                notices += 1
+            }
         }
     }
 
     // MARK: Bottom
 
     private var controls: some View {
+        VStack(spacing: 14) {
+            Group {
+                switch tool {
+                case .adjust: adjustments
+                case .filters: filters
+                case .crop: if choosingRatio { ratios } else { dials }
+                }
+            }
+            .frame(height: 118)
+            .transition(.opacity)
+            if needsCopy {
+                Text("This will be saved as a new photo in Immich.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 30) {
+                tab("Adjust", "dial.min", .adjust)
+                tab("Filters", "camera.filters", .filters)
+                tab("Crop", "crop.rotate", .crop)
+                tab("Tools", "circle.hexagongrid", nil)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
+            .glassEffect()
+            .opacity(fading ? 0 : 1)
+        }
+        .disabled(source == nil)
+    }
+
+    private var dials: some View {
         VStack(spacing: 14) {
             HStack(spacing: 14) {
                 ForEach(Dial.allCases, id: \.self) { kind in
@@ -345,23 +550,68 @@ struct EditView: View {
                 }
             }
             RulerDial(value: Binding(get: { self[dial] }, set: { self[dial] = $0 }),
-                      limit: dial == .straighten ? 45 : 30, active: $turning)
-            if needsCopy {
-                Text("This will be saved as a new photo in Immich.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            HStack(spacing: 30) {
-                tool("Adjust", "dial.min", on: false)
-                tool("Filters", "camera.filters", on: false)
-                tool("Crop", "crop.rotate", on: true)
-                tool("Tools", "circle.hexagongrid", on: false)
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 8)
-            .glassEffect()
+                      range: dial == .straighten ? -45...45 : -30...30, active: $turning)
         }
-        .disabled(source == nil)
+    }
+
+    private var ratios: some View {
+        VStack(spacing: 24) {
+            HStack(spacing: 14) {
+                orientation(landscape: false)
+                orientation(landscape: true)
+            }
+            ScrollViewReader { strip in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(Ratio.allCases, id: \.self) { choice in
+                            Button(choice.name(landscape: landscape)) {
+                                use(choice)
+                                withAnimation { strip.scrollTo(choice, anchor: .center) }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.footnote)
+                            .foregroundStyle(choice == ratio ? .primary : .secondary)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(.white.opacity(choice == ratio ? 0.18 : 0), in: .capsule)
+                            .contentShape(.rect)
+                            .accessibilityAddTraits(choice == ratio ? .isSelected : [])
+                            .id(choice)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .contentMargins(.horizontal, 150, for: .scrollContent)
+                .mask {
+                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.18),
+                                           .init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
+                .onAppear { strip.scrollTo(ratio, anchor: .center) }
+            }
+        }
+    }
+
+    /// The small upright or sideways box that turns the ratio.
+    private func orientation(landscape sideways: Bool) -> some View {
+        let on = ratio.turns && landscape == sideways
+        return Button {
+            guard landscape != sideways else { return }
+            landscape = sideways
+            use(ratio)
+        } label: {
+            RoundedRectangle(cornerRadius: 3)
+                .fill(.white.opacity(ratio.turns ? 0.45 : 0))
+                .strokeBorder(.white.opacity(ratio.turns ? 0.8 : 0.3), lineWidth: 1.5)
+                .frame(width: sideways ? 28 : 20, height: sideways ? 20 : 28)
+                .overlay { if on { Image(systemName: "checkmark").font(.caption2.bold()) } }
+                .frame(width: 36, height: 36)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(!ratio.turns)
+        .accessibilityLabel(sideways ? "Landscape" : "Portrait")
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private subscript(_ kind: Dial) -> Double {
@@ -397,14 +647,216 @@ struct EditView: View {
         }
     }
 
-    /// Only Crop is built so far.
-    private func tool(_ name: String, _ symbol: String, on: Bool) -> some View {
-        VStack(spacing: 2) {
-            Circle().fill(on ? .yellow : .clear).frame(width: 4, height: 4)
-            Image(systemName: symbol).font(.title3).frame(height: 24)
-            Text(name).font(.caption2.weight(.medium))
+    /// Tools isn't built yet, so it opens nothing.
+    private func tab(_ name: String, _ symbol: String, _ opens: Tool?) -> some View {
+        let on = opens == tool
+        return Button {
+            guard let opens, opens != tool else { return }
+            if opens == .filters { makePreviews() }
+            tool = opens
+        } label: {
+            VStack(spacing: 2) {
+                Circle().fill(on ? .yellow : .clear).frame(width: 4, height: 4)
+                Image(systemName: symbol).font(.title3).frame(height: 24)
+                Text(name).font(.caption2.weight(.medium))
+            }
+            .contentShape(.rect)
         }
-        .opacity(on ? 1 : 0.35)
+        .buttonStyle(.plain)
+        .disabled(opens == nil)
+        .opacity(on ? 1 : opens == nil ? 0.35 : 0.6)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    // MARK: Adjust
+
+    private var adjustments: some View {
+        let kind = Adjustment(rawValue: adjusting ?? "")
+        return VStack(spacing: 14) {
+            GeometryReader { proxy in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 18) {
+                        autoButton
+                        ForEach(Adjustment.allCases, id: \.self) { adjustmentButton($0) }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollPosition(id: $adjusting, anchor: .center)
+                .contentMargins(.horizontal, (proxy.size.width - 52) / 2, for: .scrollContent)
+            }
+            .frame(height: 56)
+            .sensoryFeedback(.selection, trigger: adjusting)
+
+            RulerDial(value: Binding(get: { kind.map { recipe[$0] } ?? recipe.auto ?? 0 },
+                                     set: { if let kind { recipe[kind] = $0 } else { strengthenAuto($0) } }),
+                      range: kind?.range ?? -100...100, spacing: 2.4, every: 4, active: $fading)
+                .opacity(kind == nil && recipe.auto == nil ? 0.35 : 1)
+                .disabled(kind == nil && recipe.auto == nil)
+        }
+    }
+
+    private var autoButton: some View {
+        let on = recipe.auto != nil
+        return Button {
+            if adjusting == "auto" { toggleAuto() } else { withAnimation { adjusting = "auto" } }
+        } label: {
+            Image(systemName: "wand.and.stars")
+                .font(.title2)
+                .foregroundStyle(on ? .black : .white)
+                .frame(width: 52, height: 52)
+                .background(.white.opacity(on ? 0.65 : adjusting == "auto" ? 0.18 : 0), in: .circle)
+                .overlay { Circle().stroke(.white.opacity(on ? 0 : 0.3), lineWidth: 1.5) }
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .opacity(fading && adjusting != "auto" ? 0 : 1)
+        .accessibilityLabel("Auto")
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .id("auto")
+    }
+
+    private func adjustmentButton(_ kind: Adjustment) -> some View {
+        let selected = adjusting == kind.rawValue
+        let value = recipe[kind]
+        let color: Color = value > 0 ? .yellow : .white
+        return Button {
+            withAnimation { adjusting = kind.rawValue }
+        } label: {
+            Group {
+                if selected && (fading || value != 0) {
+                    Text("\(Int(value))").font(.subheadline.monospacedDigit()).foregroundStyle(color)
+                } else {
+                    Image(systemName: kind.symbol).font(.title2)
+                }
+            }
+            .frame(width: 52, height: 52)
+            .overlay {
+                Circle().stroke(.white.opacity(0.3), lineWidth: 1.5)
+                // How far the dial is turned, clockwise from the top, backwards below zero.
+                Circle()
+                    .trim(from: 0, to: abs(value) / 100)
+                    .stroke(color.opacity(selected ? 1 : 0.55), lineWidth: 1.5)
+                    .rotationEffect(.degrees(-90))
+                    .scaleEffect(x: value < 0 ? -1 : 1)
+            }
+            .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .opacity(fading && !selected ? 0 : 1)
+        .accessibilityLabel(kind.name)
+        .accessibilityValue("\(Int(value))")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .id(kind.rawValue)
+    }
+
+    private func autoBase() -> [String: Double] {
+        if let autoValues { return autoValues }
+        guard let small else { return [:] }
+        let values = EditRecipe.automatic(for: small)
+        autoValues = values
+        return values
+    }
+
+    private func toggleAuto() {
+        var next = recipe
+        for (name, value) in autoBase() {
+            if let kind = Adjustment(rawValue: name) { next[kind] = recipe.auto == nil ? value : 0 }
+        }
+        next.auto = recipe.auto == nil ? 0 : nil
+        recipe = next
+    }
+
+    private func strengthenAuto(_ strength: Double) {
+        var next = recipe
+        for (name, value) in autoBase() {
+            guard let kind = Adjustment(rawValue: name) else { continue }
+            next[kind] = min(max((value * (1 + strength / 100)).rounded(), kind.range.lowerBound), kind.range.upperBound)
+        }
+        next.auto = strength
+        recipe = next
+    }
+
+    // MARK: Filters
+
+    /// A small sample of the photo in every look.
+    private func makePreviews() {
+        guard let small else { return }
+        let shrink = 200 / max(small.extent.width, small.extent.height)
+        let tiny = small.transformed(by: .init(scaleX: shrink, y: shrink))
+        var plain = recipe
+        plain.amount = nil
+        for look in [nil] + EditRecipe.Look.allCases.map(Optional.some) {
+            plain.look = look
+            previews[look?.rawValue ?? ""] = EditSource.picture(plain.apply(to: tiny))
+        }
+    }
+
+    private var filters: some View {
+        VStack(spacing: 14) {
+            GeometryReader { proxy in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 2) {
+                        ForEach([""] + EditRecipe.Look.allCases.map(\.rawValue), id: \.self) { id in
+                            preview(id)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollPosition(id: $centered, anchor: .center)
+                .contentMargins(.horizontal, (proxy.size.width - 46) / 2, for: .scrollContent)
+                .mask {
+                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.1),
+                                           .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
+            }
+            .frame(height: 56)
+            .onChange(of: centered) {
+                let look = centered.flatMap(EditRecipe.Look.init)
+                guard look != recipe.look else { return }
+                recipe.look = look
+                recipe.amount = nil
+            }
+            .sensoryFeedback(.selection, trigger: centered)
+
+            RulerDial(value: Binding(get: { recipe.amount ?? 100 },
+                                     set: { recipe.amount = $0 == 100 ? nil : $0 }),
+                      range: 0...100, spacing: 2.4, every: 4, active: $fading)
+                .opacity(recipe.look == nil ? 0 : 1)
+                .disabled(recipe.look == nil)
+        }
+    }
+
+    private func preview(_ id: String) -> some View {
+        let on = id == (centered ?? "")
+        return Button {
+            withAnimation { centered = id }
+        } label: {
+            Color.clear
+                .frame(width: 46, height: 46)
+                .overlay {
+                    if let image = previews[id] {
+                        Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
+                    }
+                }
+                .clipShape(.rect(cornerRadius: on ? 8 : 2))
+                .overlay {
+                    if on && fading {
+                        Color.black.opacity(0.45).clipShape(.rect(cornerRadius: 8))
+                        Text("\(Int(recipe.amount ?? 100))").font(.caption.monospacedDigit())
+                    }
+                }
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white, lineWidth: on ? 2.5 : 0) }
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(EditRecipe.Look(rawValue: id)?.name ?? "ORIGINAL")
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .id(id)
     }
 }
 
@@ -464,22 +916,32 @@ private struct CropFrame: View {
 /// The ruler dragged under a fixed yellow mark.
 private struct RulerDial: View {
     @Binding var value: Double
-    let limit: Double
+    let range: ClosedRange<Double>
+    /// Points between one value and the next.
+    var spacing = 8.0
+    /// How many values apart the ticks are.
+    var every = 1.0
     @Binding var active: Bool
     @State private var start: Double?
-
-    private static let spacing = 8.0
 
     var body: some View {
         Canvas { context, size in
             let middle = size.width / 2
-            for tick in stride(from: -limit, through: limit, by: 1) {
-                let x = middle + (tick - value) * Self.spacing
+            for tick in stride(from: range.lowerBound, through: range.upperBound, by: every) {
+                let x = middle + (tick - value) * spacing
                 guard x > 0, x < size.width else { continue }
-                let major = Int(tick) % 10 == 0
+                let major = Int(tick) % (every == 1 ? 10 : 20) == 0
+                // While dragging, the way back to zero lights up.
+                let passed = active && tick >= min(0, value) && tick <= max(0, value)
                 let fade = 1 - abs(x - middle) / middle
-                context.fill(Path(CGRect(x: x - 0.5, y: major ? 8 : 12, width: 1, height: major ? 18 : 14)),
-                             with: .color(.white.opacity((major ? 1 : 0.55) * fade)))
+                context.fill(Path(CGRect(x: x - 0.75, y: major || passed ? 8 : 12, width: passed ? 1.5 : 1,
+                                         height: major || passed ? 18 : 14)),
+                             with: .color(.white.opacity((major || passed ? 1 : 0.55) * fade)))
+            }
+            let zero = middle - value * spacing
+            if abs(value) * spacing > 8 && zero > 0 && zero < size.width {
+                context.fill(Path(ellipseIn: CGRect(x: zero - 2, y: 0, width: 4, height: 4)),
+                             with: .color(.white.opacity(0.5)))
             }
             context.fill(Path(CGRect(x: middle - 1, y: 2, width: 2, height: 28)), with: .color(.yellow))
         }
@@ -491,9 +953,9 @@ private struct RulerDial: View {
                     let from = start ?? value
                     start = from
                     active = true
-                    let next = min(max(from - drag.translation.width / Self.spacing, -limit), limit)
+                    let next = min(max(from - drag.translation.width / spacing, range.lowerBound), range.upperBound)
                     // Catch on zero.
-                    value = abs(next) < 0.6 ? 0 : next.rounded()
+                    value = abs(next) * spacing < 5 ? 0 : next.rounded()
                 }
                 .onEnded { _ in
                     start = nil
@@ -505,7 +967,7 @@ private struct RulerDial: View {
         .accessibilityLabel("Dial")
         .accessibilityValue("\(Int(value))")
         .accessibilityAdjustableAction { direction in
-            value = min(max(value + (direction == .increment ? 1 : -1), -limit), limit)
+            value = min(max(value + (direction == .increment ? 1 : -1), range.lowerBound), range.upperBound)
         }
     }
 }

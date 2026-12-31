@@ -1,9 +1,14 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
 
-/// Everything the crop tool changes. Applied in this order: flip, quarter turns, perspective,
-/// straighten, then crop.
+/// Everything the editor changes. Applied in this order: flip, quarter turns, perspective,
+/// straighten, the adjustments, the filter, then crop.
 struct EditRecipe: Codable, Equatable {
+    /// The looks of the Filters tab, in the order Photos lists them.
+    enum Look: String, Codable, CaseIterable {
+        case vivid, vividWarm, vividCool, dramatic, dramaticWarm, dramaticCool, mono, silvertone, noir
+    }
+
     var mirrored = false
     /// Quarter turns to the left.
     var turns = 0
@@ -14,9 +19,29 @@ struct EditRecipe: Codable, Equatable {
     var horizontal = 0.0
     /// The part kept, as fractions of the turned picture, from the top left.
     var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// Optional so that edits saved before there were filters still open.
+    var look: Look?
+    /// How strong the look is, 0 to 100. Full strength when missing.
+    var amount: Double?
+    /// The Adjust dials that aren't at zero, by name.
+    var adjustments: [String: Double]?
+    /// Set while Auto is on: how much stronger or weaker than usual, -100 to 100.
+    var auto: Double?
 
-    /// Immich can crop, turn and flip, but not straighten or change perspective.
-    var fitsImmich: Bool { straighten == 0 && vertical == 0 && horizontal == 0 }
+    /// Immich can crop, turn and flip, but not straighten, change perspective, adjust or filter.
+    var fitsImmich: Bool {
+        straighten == 0 && vertical == 0 && horizontal == 0 && look == nil && adjustments == nil
+    }
+
+    /// An adjustment's value; zero ones aren't kept, so an untouched recipe stays equal to a new one.
+    subscript(_ kind: Adjustment) -> Double {
+        get { adjustments?[kind.rawValue] ?? 0 }
+        set {
+            var all = adjustments ?? [:]
+            all[kind.rawValue] = newValue == 0 ? nil : newValue
+            adjustments = all.isEmpty ? nil : all
+        }
+    }
 
     mutating func rotateLeft() {
         turns = (turns + 1) % 4
@@ -74,7 +99,19 @@ struct EditRecipe: Codable, Equatable {
             let cover = cos(abs(angle)) + sin(abs(angle)) * max(width / height, height / width)
             image = image.transformed(by: Self.about(frame, scale: cover, angle: -angle))
         }
-        return image.cropped(to: frame)
+        return filtered(adjusted(image.cropped(to: frame)))
+    }
+
+    /// The picture with the look mixed in at the chosen strength.
+    private func filtered(_ image: CIImage) -> CIImage {
+        guard let look, amount != 0 else { return image }
+        let full = look.apply(to: image).cropped(to: image.extent)
+        guard let amount, amount < 100 else { return full }
+        let mix = CIFilter.dissolveTransition()
+        mix.inputImage = image
+        mix.targetImage = full
+        mix.time = Float(amount / 100)
+        return mix.outputImage?.cropped(to: image.extent) ?? full
     }
 
     /// The finished picture.
@@ -170,5 +207,61 @@ struct EditRecipe: Codable, Equatable {
         default: point
         }
         return CGPoint(x: mirrored ? 1 - before.x : before.x, y: before.y)
+    }
+}
+
+extension EditRecipe.Look {
+    var name: String {
+        switch self {
+        case .vivid: "VIVID"
+        case .vividWarm: "VIVID WARM"
+        case .vividCool: "VIVID COOL"
+        case .dramatic: "DRAMATIC"
+        case .dramaticWarm: "DRAMATIC WARM"
+        case .dramaticCool: "DRAMATIC COOL"
+        case .mono: "MONO"
+        case .silvertone: "SILVERTONE"
+        case .noir: "NOIR"
+        }
+    }
+
+    /// Mono and Noir are Apple's own effects. The others are mixed to look like Photos.
+    func apply(to image: CIImage) -> CIImage {
+        switch self {
+        case .vivid: Self.vivid(image)
+        case .vividWarm: Self.tint(Self.vivid(image), red: 1.09, blue: 0.88)
+        case .vividCool: Self.tint(Self.vivid(image), red: 0.9, blue: 1.1)
+        case .dramatic: Self.dramatic(image)
+        case .dramaticWarm: Self.tint(Self.dramatic(image), red: 1.1, blue: 0.85)
+        case .dramaticCool: Self.tint(Self.dramatic(image), red: 0.9, blue: 1.1)
+        case .mono: image.applyingFilter("CIPhotoEffectMono")
+        case .silvertone: Self.tint(image.applyingFilter("CIPhotoEffectTonal"), red: 1.03, blue: 0.93)
+        case .noir: image.applyingFilter("CIPhotoEffectNoir")
+        }
+    }
+
+    /// Core Image works in linear light, where contrast crushes the shadows.
+    private static func perceptual(_ image: CIImage, _ change: (CIImage) -> CIImage) -> CIImage {
+        change(image.applyingFilter("CILinearToSRGBToneCurve")).applyingFilter("CISRGBToneCurveToLinear")
+    }
+
+    private static func vivid(_ image: CIImage) -> CIImage {
+        perceptual(image) { $0
+            .applyingFilter("CIColorControls", parameters: ["inputContrast": 1.1, "inputSaturation": 1.12])
+            .applyingFilter("CIVibrance", parameters: ["inputAmount": 0.4]) }
+    }
+
+    private static func dramatic(_ image: CIImage) -> CIImage {
+        perceptual(image) { $0
+            .applyingFilter("CIHighlightShadowAdjust",
+                            parameters: ["inputHighlightAmount": 0.6, "inputShadowAmount": -0.2])
+            .applyingFilter("CIColorControls", parameters: ["inputContrast": 1.18, "inputSaturation": 0.82]) }
+    }
+
+    private static func tint(_ image: CIImage, red: CGFloat, blue: CGFloat) -> CIImage {
+        image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: red, y: 0, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: blue, w: 0),
+        ])
     }
 }
