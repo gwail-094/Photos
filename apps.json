@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.7",
+          "buildVersion": "14",
+          "date": "2027-01-01",
+          "localizedDescription": "Smoother, Apple-like opening and closing of photos, and an info sheet that follows your finger. Clean Up has its own editor tab and you can zoom while cleaning. Rounder corners for photos that don't reach the edges. Extend was removed.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.7/ImmichPhotos.ipa",
+          "size": 7808492,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.6",
           "buildVersion": "12",
           "date": "2026-12-31",
@@ -72,11 +81,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.6",
-      "versionDate": "2026-12-31",
-      "versionDescription": "Clean Up and Extend in the new Tools tab, using the LaMa model (Apache 2.0, a one-time 217 MB download). Pinching in Crop zooms the photo, shapes open in a small bubble, no tool picker while signing, Cancel asks before discarding, and Revert to Original in the viewer menu.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.6/ImmichPhotos.ipa",
-      "size": 7831945
+      "version": "0.7",
+      "versionDate": "2027-01-01",
+      "versionDescription": "Smoother, Apple-like opening and closing of photos, and an info sheet that follows your finger. Clean Up has its own editor tab and you can zoom while cleaning. Rounder corners for photos that don't reach the edges. Extend was removed.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.7/ImmichPhotos.ipa",
+      "size": 7808492
     }
   ],
   "news": []
