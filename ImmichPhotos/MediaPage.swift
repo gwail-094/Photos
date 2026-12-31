@@ -5,13 +5,16 @@ import SwiftUI
 /// Where a photo sits on screen: between the bars while they show, filling the screen without them.
 @MainActor
 enum PhotoLayout {
+    /// How round a photo's corners are while the bars show.
+    static let corner: CGFloat = 16
+
     /// The space the bars take at the top and bottom, safe areas included.
     static var bars: (top: CGFloat, bottom: CGFloat) {
         let window = UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         let safe = window?.safeAreaInsets ?? .zero
-        // Top bar 44; thumbnail strip 36, gap 14 and bottom bar 44; 8 of air each.
-        return (safe.top + 52, safe.bottom + 102)
+        // Top bar 44; thumbnail strip 30, gap 14 and bottom bar 44; 8 of air each.
+        return (safe.top + 52, safe.bottom + 96)
     }
 
     static func frame(aspect: CGFloat, screen: CGSize, chrome: Bool) -> CGRect {
@@ -48,10 +51,13 @@ struct MediaPage: View {
             if item.isVideo {
                 if let player {
                     VideoPlayer(player: player)
+                        .aspectRatio(item.aspect, contentMode: .fit)
+                        .clipShape(.rect(cornerRadius: chrome ? PhotoLayout.corner : 0))
                         .padding(.top, chrome ? PhotoLayout.bars.top : 0)
                         .padding(.bottom, chrome ? PhotoLayout.bars.bottom : 0)
                 } else if let small = Thumbnail.cached(item.id) {
                     Image(uiImage: small).resizable().scaledToFit()
+                        .clipShape(.rect(cornerRadius: chrome ? PhotoLayout.corner : 0))
                         .padding(.top, chrome ? PhotoLayout.bars.top : 0)
                         .padding(.bottom, chrome ? PhotoLayout.bars.bottom : 0)
                 } else {
@@ -77,7 +83,7 @@ struct MediaPage: View {
 
     /// Full resolution, replacing the screen-sized picture.
     private func loadOriginal() async {
-        guard !hasOriginal else { return }
+        guard !hasOriginal, Thumbnail.edited[item.id] == nil else { return }
         var original: UIImage?
         switch item.source {
         case .device(let asset):
@@ -102,6 +108,10 @@ struct MediaPage: View {
     }
 
     private func load() async {
+        if let new = Thumbnail.edited[item.id] {
+            image = new
+            return
+        }
         switch item.source {
         case .device(let asset):
             if item.isVideo {
@@ -177,6 +187,8 @@ struct ZoomableImage: UIViewRepresentable {
             showsHorizontalScrollIndicator = false
             contentInsetAdjustmentBehavior = .never
             imageView.contentMode = .scaleAspectFit
+            imageView.clipsToBounds = true
+            imageView.layer.cornerCurve = .continuous
             canvas.addSubview(imageView)
             addSubview(canvas)
 
@@ -204,6 +216,7 @@ struct ZoomableImage: UIViewRepresentable {
         func placeImage() {
             guard let size = imageView.image?.size, size.height > 0, laidOut != .zero else { return }
             imageView.frame = PhotoLayout.frame(aspect: size.width / size.height, screen: laidOut, chrome: chrome)
+            imageView.layer.cornerRadius = chrome ? PhotoLayout.corner : 0
         }
 
         // At 1x there is nothing to pan, so leave drags to the pager and swipe-to-close.

@@ -18,8 +18,19 @@ struct Thumbnail: View {
 
     @State private var image: UIImage?
 
+    /// Pictures edited just now. Immich takes a moment to remake its own.
+    static var edited: [String: UIImage] = [:]
+    private static var revision = 0
+
+    /// Drops every loaded picture, after one of them changed.
+    static func reload() {
+        cache.removeAllObjects()
+        URLCache.shared.removeAllCachedResponses()
+        revision += 1
+    }
+
     /// The last picture loaded for an item, to animate with before anything bigger is ready.
-    static func cached(_ id: String) -> UIImage? { cache.object(forKey: id as NSString) }
+    static func cached(_ id: String) -> UIImage? { edited[id] ?? cache.object(forKey: id as NSString) }
 
     /// The small picture, fetched if the grid hasn't loaded it yet.
     static func load(_ item: LibraryItem, client: ImmichClient) async -> UIImage? {
@@ -53,10 +64,14 @@ struct Thumbnail: View {
             }
             .clipped()
             .contentShape(.rect)
-            .task(id: "\(item.id)-\(Int(pixels))") { await load() }
+            .task(id: "\(item.id)-\(Int(pixels))-\(Self.revision)") { await load() }
     }
 
     private func load() async {
+        if let new = Self.edited[item.id] {
+            image = new
+            return
+        }
         let key = "\(item.id)-\(Int(pixels))" as NSString
         if let cached = cache.object(forKey: key) {
             image = cached

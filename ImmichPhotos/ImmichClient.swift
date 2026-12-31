@@ -11,9 +11,9 @@ struct ImmichAsset: Decodable {
     let isTrashed: Bool
     let duration: Int?
     var isFavorite: Bool?
-    let isEdited: Bool?
-    let width: Int?
-    let height: Int?
+    var isEdited: Bool?
+    var width: Int?
+    var height: Int?
     let createdAt: String?
     let exifInfo: ImmichExif?
 }
@@ -34,6 +34,27 @@ struct ImmichExif: Decodable {
     let latitude: Double?
     let longitude: Double?
     let description: String?
+}
+
+/// A keyword. Immich calls them tags.
+struct ImmichTag: Decodable, Identifiable {
+    let id: String
+    /// The full path, e.g. "Trips/Italy".
+    let value: String
+}
+
+/// One step of Immich's non-destructive editing.
+struct ImmichEdit: Decodable {
+    struct Parameters: Decodable {
+        let x: Int?
+        let y: Int?
+        let width: Int?
+        let height: Int?
+        let angle: Int?
+        let axis: String?
+    }
+    let action: String
+    let parameters: Parameters
 }
 
 struct ImmichAlbum: Decodable, Identifiable {
@@ -111,8 +132,69 @@ struct ImmichClient {
         return try JSONDecoder().decode(Response.self, from: await data(for: request("assets/\(id)"))).exifInfo
     }
 
-    func original(id: String) async throws -> Data {
-        try await data(for: request("assets/\(id)/original"))
+    func keywords(of id: String) async throws -> [ImmichTag] {
+        struct Response: Decodable { let tags: [ImmichTag]? }
+        return try JSONDecoder().decode(Response.self, from: await data(for: request("assets/\(id)"))).tags ?? []
+    }
+
+    func allKeywords() async throws -> [ImmichTag] {
+        try JSONDecoder().decode([ImmichTag].self, from: await data(for: request("tags")))
+    }
+
+    /// Creates the keyword if it doesn't exist yet.
+    func keyword(named name: String) async throws -> ImmichTag? {
+        var call = request("tags")
+        call.httpMethod = "PUT"
+        call.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        call.httpBody = try JSONSerialization.data(withJSONObject: ["tags": [name]])
+        return try JSONDecoder().decode([ImmichTag].self, from: await data(for: call)).last
+    }
+
+    func setKeyword(_ tag: String, on id: String, _ applied: Bool) async throws {
+        try await send(applied ? "PUT" : "DELETE", "tags/\(tag)/assets", ["ids": [id]])
+    }
+
+    /// The file as the photo looks now, or as it was uploaded.
+    func original(id: String, edited: Bool = true) async throws -> Data {
+        try await data(for: request("assets/\(id)/original?edited=\(edited)"))
+    }
+
+    /// Adds a new photo to Immich.
+    func upload(_ file: Data, named name: String, taken date: Date) async throws {
+        let boundary = UUID().uuidString
+        var body = Data()
+        func part(_ header: String, _ value: Data) {
+            body += Data("--\(boundary)\r\nContent-Disposition: form-data; \(header)\r\n\r\n".utf8)
+            body += value
+            body += Data("\r\n".utf8)
+        }
+        let stamp = Data(date.formatted(.iso8601).utf8)
+        part("name=\"fileCreatedAt\"", stamp)
+        part("name=\"fileModifiedAt\"", stamp)
+        part("name=\"assetData\"; filename=\"\(name.replacingOccurrences(of: "\"", with: ""))\"\r\nContent-Type: image/jpeg", file)
+        body += Data("--\(boundary)--\r\n".utf8)
+
+        var call = request("assets")
+        call.httpMethod = "POST"
+        call.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        call.httpBody = body
+        _ = try await data(for: call)
+    }
+
+    func edits(of id: String) async throws -> [ImmichEdit] {
+        struct Response: Decodable { let edits: [ImmichEdit] }
+        return try JSONDecoder().decode(Response.self, from: await data(for: request("assets/\(id)/edits"))).edits
+    }
+
+    /// Replaces the photo's edits. None puts it back as it was.
+    func setEdits(_ edits: [[String: Any]], of id: String) async throws {
+        if edits.isEmpty {
+            var call = request("assets/\(id)/edits")
+            call.httpMethod = "DELETE"
+            _ = try await data(for: call)
+        } else {
+            try await send("PUT", "assets/\(id)/edits", ["edits": edits])
+        }
     }
 
     func setFavorite(id: String, _ favorite: Bool) async throws {
@@ -168,7 +250,7 @@ struct ImmichClient {
     }
 
     func thumbnail(id: String, size: String = "thumbnail") async throws -> Data {
-        try await data(for: request("assets/\(id)/thumbnail?size=\(size)"))
+        try await data(for: request("assets/\(id)/thumbnail?size=\(size)&edited=true"))
     }
 }
 

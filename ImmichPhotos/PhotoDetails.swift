@@ -76,6 +76,7 @@ struct PhotoInfo {
     var shutter: String?
     var place: CLLocationCoordinate2D?
     var caption = ""
+    var keywords: [ImmichTag] = []
 
     static func load(_ item: LibraryItem, client: ImmichClient) async -> PhotoInfo {
         var info = PhotoInfo(name: PhotoDetails.fileName(of: item, client: client))
@@ -95,7 +96,6 @@ struct PhotoInfo {
             if let latitude = exif.latitude, let longitude = exif.longitude {
                 info.place = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
             }
-            info.caption = exif.description ?? ""
         case .device(let asset):
             info.width = asset.pixelWidth
             info.height = asset.pixelHeight
@@ -114,6 +114,11 @@ struct PhotoInfo {
             if let time = exif?[kCGImagePropertyExifExposureTime] as? Double, time > 0 {
                 info.shutter = time < 1 ? "1/\(Int((1 / time).rounded()))" : time.formatted()
             }
+        }
+        // Captions and keywords live in Immich, also for a photo that is on the iPhone too.
+        if let id = item.immichID {
+            info.caption = (try? await client.exif(id: id))?.description ?? ""
+            info.keywords = (try? await client.keywords(of: id)) ?? []
         }
         return info
     }
@@ -143,16 +148,25 @@ struct InfoPanel: View {
     let adjustDate: () -> Void
     let adjustLocation: () -> Void
     let close: () -> Void
+    let failed: (String) -> Void
+    /// Tells the viewer the keyboard is up, so its bar gets out of the way.
+    let typing: (Bool) -> Void
+    /// The panel has started to slide away.
+    let leaving: () -> Void
 
     @State private var info: PhotoInfo
     @State private var image: UIImage?
     @State private var raised = false
     @State private var caption = ""
+    @State private var loaded = false
+    @State private var choosingKeywords = false
+    @State private var showingMap = false
     @FocusState private var writing: Bool
     @State private var scroll = ScrollPosition()
 
     init(item: LibraryItem, client: ImmichClient, version: Int, closing: Bool, resting: CGRect,
-         adjustDate: @escaping () -> Void, adjustLocation: @escaping () -> Void, close: @escaping () -> Void) {
+         adjustDate: @escaping () -> Void, adjustLocation: @escaping () -> Void, close: @escaping () -> Void,
+         failed: @escaping (String) -> Void, typing: @escaping (Bool) -> Void, leaving: @escaping () -> Void) {
         self.item = item
         self.client = client
         self.version = version
@@ -161,6 +175,9 @@ struct InfoPanel: View {
         self.adjustDate = adjustDate
         self.adjustLocation = adjustLocation
         self.close = close
+        self.failed = failed
+        self.typing = typing
+        self.leaving = leaving
         _info = State(initialValue: PhotoInfo(name: PhotoDetails.fileName(of: item, client: client)))
     }
 
@@ -199,6 +216,16 @@ struct InfoPanel: View {
         .task(id: "\(item.id) \(item.date) \(version)") {
             info = await PhotoInfo.load(item, client: client)
             caption = info.caption
+            loaded = true
+        }
+        .onChange(of: writing) { _, writing in
+            typing(writing)
+            if !writing { saveCaption() }
+        }
+        .sheet(isPresented: $choosingKeywords) {
+            if let id = item.immichID {
+                KeywordSheet(client: client, asset: id, applied: info.keywords) { info.keywords = $0 }
+            }
         }
         // Replace the thumbnail with a sharp picture.
         .task(id: item.id) {
@@ -223,10 +250,15 @@ struct InfoPanel: View {
         .onChange(of: closing) { _, closing in
             if closing { dismiss() }
         }
-        .onDisappear(perform: saveCaption)
+        .onDisappear {
+            typing(false)
+            saveCaption()
+        }
     }
 
     private func dismiss() {
+        guard raised else { return }
+        leaving()
         saveCaption()
         writing = false
         withAnimation(.spring(duration: 0.3)) {
@@ -238,10 +270,16 @@ struct InfoPanel: View {
     }
 
     private func saveCaption() {
-        guard case .server(let id) = item.source, caption != info.caption else { return }
+        guard loaded, let id = item.immichID, caption != info.caption else { return }
+        let before = info.caption
         info.caption = caption
         let text = caption
-        Task { try? await client.setCaption(id: id, text) }
+        Task {
+            do { try await client.setCaption(id: id, text) } catch {
+                info.caption = before
+                failed("The caption wasn't saved. \(error.localizedDescription)")
+            }
+        }
     }
 
     @ViewBuilder private var picture: some View {
@@ -255,11 +293,11 @@ struct InfoPanel: View {
     private var cards: some View {
         VStack(spacing: 10) {
             // Only Immich has a place to keep a caption.
-            TextField("Add a Caption", text: $caption)
+            TextField(item.immichID == nil ? "Captions need the photo in Immich" : "Add a Caption", text: $caption)
                 .focused($writing)
                 .submitLabel(.done)
                 .onSubmit(saveCaption)
-                .disabled(item.isOnDevice)
+                .disabled(item.immichID == nil || !loaded)
                 .card()
 
             VStack(alignment: .leading, spacing: 0) {
@@ -315,22 +353,35 @@ struct InfoPanel: View {
                     .id("\(place.latitude) \(place.longitude)")
                     .frame(height: 140)
                     .clipShape(.rect(cornerRadius: 10))
+                    .overlay {
+                        Color.clear
+                            .contentShape(.rect)
+                            .onTapGesture { showingMap = true }
+                            .accessibilityLabel("Show Map")
+                            .accessibilityAddTraits(.isButton)
+                    }
                     Button("Adjust", action: adjustLocation)
                 }
                 .card()
+                .fullScreenCover(isPresented: $showingMap) {
+                    FullMap(place: place, title: item.city ?? item.date.formatted(date: .abbreviated, time: .shortened))
+                }
             } else {
                 Button("Add a location…", action: adjustLocation)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .card()
             }
 
-            // Keywords aren't built yet.
-            Button("Add Keywords") {}
-                .disabled(true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .card()
+            Button { choosingKeywords = true } label: {
+                Text(info.keywords.isEmpty ? "Add Keywords" : info.keywords.map(\.value).joined(separator: ", "))
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+            }
+            .disabled(item.immichID == nil || !loaded)
+            .card()
 
-            Label(item.isOnDevice ? "Stored on this iPhone" : "Saved in Immich",
+            Label(!item.isOnDevice ? "Saved in Immich" : item.twin == nil ? "Stored on this iPhone" : "On this iPhone and in Immich",
                   systemImage: item.isOnDevice ? "iphone" : "cloud")
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -359,5 +410,32 @@ struct InfoPanel: View {
 private extension View {
     func card() -> some View {
         padding(14).background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))
+    }
+}
+
+/// The photo's pin on a map that fills the screen.
+struct FullMap: View {
+    let place: CLLocationCoordinate2D
+    let title: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Map(initialPosition: .region(MKCoordinateRegion(center: place, latitudinalMeters: 1500,
+                                                            longitudinalMeters: 1500))) {
+                Marker(title, coordinate: place).tint(.blue)
+            }
+            .mapControls {
+                MapCompass()
+                MapScaleView()
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Back", systemImage: "chevron.backward") { dismiss() }
+                }
+            }
+        }
     }
 }

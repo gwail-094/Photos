@@ -25,6 +25,8 @@ struct LibraryItem: Identifiable {
     var city: String? = nil
 
     var isOnDevice: Bool { if case .device = source { true } else { false } }
+    /// The photo in Immich, whether or not it is also on this iPhone.
+    var immichID: String? { if case .server(let id) = source { id } else { twin } }
 }
 
 enum LibrarySource: String, CaseIterable {
@@ -200,6 +202,23 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     func setServerDate(_ date: Date, for id: String) async {
         guard let index = serverAssets.firstIndex(where: { $0.id == id }) else { return }
         serverAssets[index].fileCreatedAt = date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        await merge()
+    }
+
+    /// Counts the edits of a photo, so that its page is made anew.
+    private(set) var revisions: [String: Int] = [:]
+
+    func edited(_ item: LibraryItem) {
+        revisions[item.id, default: 0] += 1
+        Thumbnail.reload()
+    }
+
+    /// The new shape of an Immich photo after editing it.
+    func setServerShape(width: Int, height: Int, edited: Bool, for id: String) async {
+        guard let index = serverAssets.firstIndex(where: { $0.id == id }) else { return }
+        serverAssets[index].width = width
+        serverAssets[index].height = height
+        serverAssets[index].isEdited = edited
         await merge()
     }
 

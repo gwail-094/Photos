@@ -22,8 +22,10 @@ struct PhotoViewer: View {
     @State private var screen = CGSize.zero
     @State private var current: String
     @State private var pagerID: String?
-    @State private var stripID: String?
-    @State private var scrubbing = false
+    @State private var paging = PagerPosition()
+    @State private var swiping = false
+    @State private var typing = false
+    @State private var editing: LibraryItem?
     @State private var chromeHidden = false
     @State private var showInfo = false
     @State private var infoClosing = false
@@ -76,16 +78,27 @@ struct PhotoViewer: View {
                     } close: {
                         showInfo = false
                         infoClosing = false
+                    } failed: {
+                        error = $0
+                    } typing: {
+                        typing = $0
+                    } leaving: {
+                        infoClosing = true
                     }
                     .id(item.id)
                 }
             }
             .ignoresSafeArea()
-            .safeAreaInset(edge: .top) { if !chromeHidden && !showInfo { topBar.opacity(chromeOpacity) } }
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaInset(edge: .top) {
                 if !chromeHidden {
+                    topBar.opacity(chromeOpacity).modifier(Away(when: showInfo && !infoClosing))
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if !chromeHidden && !typing {
                     VStack(spacing: 14) {
-                        if !showInfo { strip(items) }
+                        FilmStrip(items: items, client: client, current: current, pager: paging) { show($0) }
+                            .modifier(Away(when: showInfo && !infoClosing))
                         bottomBar
                     }
                     .opacity(chromeOpacity)
@@ -98,7 +111,15 @@ struct PhotoViewer: View {
                     .ignoresSafeArea()
             }
             .overlay(alignment: .bottomTrailing) {
-                if !chromeHidden { trash.opacity(chromeOpacity) }
+                if !chromeHidden && !typing { trash.opacity(chromeOpacity) }
+            }
+            .overlay {
+                if let editing {
+                    EditView(item: editing, store: store, client: client) {
+                        withAnimation(.easeInOut(duration: 0.25)) { self.editing = nil }
+                    }
+                    .transition(.opacity)
+                }
             }
             .onChange(of: current) { confirmTrash = false }
             .statusBarHidden(chromeHidden || showInfo)
@@ -186,7 +207,7 @@ struct PhotoViewer: View {
                     .overlay {
                         if let flightImage { Image(uiImage: flightImage).resizable().scaledToFill() }
                     }
-                    .clipped()
+                    .clipShape(.rect(cornerRadius: chromeHidden ? 0 : PhotoLayout.corner * progress))
                     .position(x: flight.midX, y: flight.midY)
             }
             Color.clear
@@ -284,6 +305,9 @@ struct PhotoViewer: View {
             }
     }
 
+    /// Photos sit this far apart on each side while swiping between them.
+    private static let gutter = 20.0
+
     private func pager(_ items: [LibraryItem]) -> some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
@@ -296,6 +320,8 @@ struct PhotoViewer: View {
                     } onZoomed: {
                         zoomed = $0
                     }
+                    .id(store.revisions[item.id, default: 0])
+                    .padding(.horizontal, Self.gutter)
                     .containerRelativeFrame([.horizontal, .vertical])
                 }
             }
@@ -304,54 +330,27 @@ struct PhotoViewer: View {
         .scrollTargetBehavior(.paging)
         .scrollIndicators(.hidden)
         .scrollPosition(id: $pagerID)
+        .onScrollPhaseChange { _, phase in
+            swiping = phase != .idle
+            if !swiping { paging.value = nil }
+        }
+        .onScrollGeometryChange(for: Double.self) {
+            $0.containerSize.width > 0 ? ($0.contentOffset.x + $0.contentInsets.leading) / $0.containerSize.width : 0
+        } action: { _, value in
+            if swiping { paging.value = min(max(value, 0), Double(max(items.count - 1, 0))) }
+        }
         .onChange(of: pagerID) { _, id in
-            guard !scrubbing, let id, id != current else { return }
+            guard let id, id != current else { return }
             current = id
             zoomed = false
-            withAnimation { stripID = id }
         }
-    }
-
-    private func strip(_ items: [LibraryItem]) -> some View {
-        GeometryReader { proxy in
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 2) {
-                    ForEach(items) { item in
-                        Thumbnail(item: item, client: client, pixels: 120)
-                            .frame(width: 24, height: 36)
-                            .clipShape(.rect(cornerRadius: 3))
-                            .padding(.horizontal, item.id == current ? 8 : 0)
-                            .onTapGesture { show(item.id) }
-                    }
-                }
-                .scrollTargetLayout()
-            }
-            .contentMargins(.horizontal, max(proxy.size.width / 2 - 20, 0), for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned)
-            .scrollIndicators(.hidden)
-            .scrollPosition(id: $stripID, anchor: .center)
-            // Set after layout; an initial value doesn't get centred.
-            .task {
-                try? await Task.sleep(for: .milliseconds(50))
-                stripID = current
-            }
-            .onScrollPhaseChange { _, phase in
-                if phase == .interacting { scrubbing = true }
-                if phase == .idle { scrubbing = false }
-            }
-            .onChange(of: stripID) { _, id in
-                guard scrubbing, let id else { return }
-                current = id
-                pagerID = id
-            }
-        }
-        .frame(height: 36)
+        .padding(.horizontal, -Self.gutter)
     }
 
     private func show(_ id: String) {
         current = id
         pagerID = id
-        withAnimation { stripID = id }
+        zoomed = false
     }
 
     private var place: String? { item.flatMap { $0.city ?? places[$0.id] } }
@@ -455,9 +454,13 @@ struct PhotoViewer: View {
                 Button("Info", systemImage: showInfo && !infoClosing ? "info.circle.fill" : "info.circle") {
                     if showInfo { infoClosing = true } else { showInfo = true }
                 }
-                // Editing isn't built yet.
-                Button("Edit", systemImage: "slider.horizontal.3") {}
-                    .disabled(true)
+                Button("Edit", systemImage: "slider.horizontal.3") {
+                    slideshow = false
+                    showInfo = false
+                    infoClosing = false
+                    withAnimation(.easeInOut(duration: 0.25)) { editing = item }
+                }
+                .disabled(item?.isVideo != false)
             }
             .labelStyle(.iconOnly)
             .font(.title3)
@@ -564,5 +567,17 @@ struct PhotoViewer: View {
             catch { self.error = error.localizedDescription }
             preparingShare = false
         }
+    }
+}
+
+/// Fades a bar out of the way and back.
+private struct Away: ViewModifier {
+    let when: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(when ? 0 : 1)
+            .allowsHitTesting(!when)
+            .animation(.easeInOut(duration: 0.25), value: when)
     }
 }
