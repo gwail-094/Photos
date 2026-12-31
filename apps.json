@@ -10,13 +10,28 @@
       "localizedDescription": "A SwiftUI app that looks and works like Apple's Photos app, backed by an Immich server. Requires iOS 27. Sign in with your server address and an API key.",
       "iconURL": "https://raw.githubusercontent.com/gwail-094/Photos/main/icon.png",
       "tintColor": "#0A84FF",
-      "versions": [],
+      "versions": [
+        {
+          "version": "0.1",
+          "buildVersion": "2",
+          "date": "2026-12-31",
+          "localizedDescription": "First release",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.1/ImmichPhotos.ipa",
+          "size": 7468772,
+          "minOSVersion": "27.0"
+        }
+      ],
       "appPermissions": {
         "entitlements": [],
         "privacy": {
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
-      }
+      },
+      "version": "0.1",
+      "versionDate": "2026-12-31",
+      "versionDescription": "First release",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.1/ImmichPhotos.ipa",
+      "size": 7468772
     }
   ],
   "news": []
