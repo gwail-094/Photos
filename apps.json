@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.3",
+          "buildVersion": "6",
+          "date": "2026-12-31",
+          "localizedDescription": "New: Crop editor (flip, rotate, aspect ratio, straighten, perspective), full-screen map, captions and keywords, redesigned thumbnail strip, rounded photos and smoother info panel. Your API key also needs asset.edit.get, asset.edit.create, asset.edit.delete, asset.upload, tag.read, tag.create and tag.asset.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.3/ImmichPhotos.ipa",
+          "size": 7597477,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.2",
           "buildVersion": "4",
           "date": "2026-12-31",
@@ -36,11 +45,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.2",
+      "version": "0.3",
       "versionDate": "2026-12-31",
-      "versionDescription": "The delete button now morphs into its confirmation, and photos sit between the bars until you tap for full screen.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.2/ImmichPhotos.ipa",
-      "size": 7477661
+      "versionDescription": "New: Crop editor (flip, rotate, aspect ratio, straighten, perspective), full-screen map, captions and keywords, redesigned thumbnail strip, rounded photos and smoother info panel. Your API key also needs asset.edit.get, asset.edit.create, asset.edit.delete, asset.upload, tag.read, tag.create and tag.asset.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.3/ImmichPhotos.ipa",
+      "size": 7597477
     }
   ],
   "news": []
