@@ -24,31 +24,6 @@ struct Cleanup: Codable, Equatable {
     }
 }
 
-/// Room added around a photo, painted by the model.
-struct Extension: Codable, Equatable {
-    /// How much was added on each side, as a fraction of the picture's width and height.
-    /// The same all round, so turning and flipping don't move it.
-    var amount: Double
-    /// The new border, see-through where the photo is, over the whole enlarged picture.
-    var patch: Data
-
-    static func apply(_ added: Extension?, to source: CIImage) -> CIImage {
-        guard let added, let patch = CIImage(data: added.patch), patch.extent.width > 0 else { return source }
-        let frame = source.extent
-        let size = Self.size(of: frame.size, amount: added.amount)
-        let whole = CGRect(origin: .zero, size: size)
-        let photo = source.transformed(by: .init(translationX: (size.width - frame.width) / 2 - frame.minX,
-                                                 y: (size.height - frame.height) / 2 - frame.minY))
-        let ring = patch.transformed(by: .init(scaleX: size.width / patch.extent.width,
-                                               y: size.height / patch.extent.height))
-        return ring.composited(over: photo).cropped(to: whole)
-    }
-
-    static func size(of photo: CGSize, amount: Double) -> CGSize {
-        CGSize(width: (photo.width * (1 + 2 * amount)).rounded(), height: (photo.height * (1 + 2 * amount)).rounded())
-    }
-}
-
 /// Finds what to remove and has the model fill the hole.
 enum Remover {
     /// Points are fractions of the picture, from the top left; the width is a fraction of its long side.
@@ -119,73 +94,6 @@ enum Remover {
         let across = mask.extent.width / Double(width), down = mask.extent.height / Double(height)
         return CGRect(x: Double(left) * across, y: Double(height - 1 - bottom) * down,
                       width: Double(right - left + 1) * across, height: Double(bottom - top + 1) * down)
-    }
-
-    /// Adds a border and has the model fill it. It grows a little at a time, which keeps the
-    /// new parts closer to what is really there.
-    static func extend(_ image: CIImage, by amount: Double, with model: MLModel) throws -> Extension? {
-        let square = CGRect(x: 0, y: 0, width: side, height: side)
-        let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
-        let gray = CGColorSpaceCreateDeviceGray()
-        let total = 1 + 2 * amount
-        /// A centered square holding this fraction of the whole.
-        func inner(_ fraction: Double) -> CGRect {
-            square.insetBy(dx: Double(side) * (1 - fraction) / 2, dy: Double(side) * (1 - fraction) / 2)
-        }
-        /// White outside the rectangle.
-        func outside(_ hole: CGRect) -> CIImage {
-            CIImage(color: .black).cropped(to: hole).composited(over: CIImage(color: .white).cropped(to: square))
-        }
-
-        let start = inner(1 / total)
-        let photo = image
-            .transformed(by: .init(translationX: -image.extent.minX, y: -image.extent.minY))
-            .transformed(by: .init(scaleX: start.width / image.extent.width, y: start.height / image.extent.height))
-            .transformed(by: .init(translationX: start.minX, y: start.minY))
-        var canvas = photo.clampedToExtent().cropped(to: square)
-
-        let passes = max(Int((amount / 0.08).rounded(.up)), 1)
-        for pass in 1...passes {
-            let before = inner((1 + 2 * amount * Double(pass - 1) / Double(passes)) / total)
-            let after = inner((1 + 2 * amount * Double(pass) / Double(passes)) / total)
-            // Reach a little into what is already there, so no seam shows.
-            let mask = outside(before.insetBy(dx: 4, dy: 4))
-            // The model sees only what has been filled so far, scaled up to use its whole size.
-            let zoom = Double(side) / after.width
-            let onto = CGAffineTransform(translationX: -after.minX, y: -after.minY)
-                .concatenating(.init(scaleX: zoom, y: zoom))
-            guard let picture = context.createCGImage(canvas.transformed(by: onto), from: square,
-                                                      format: .RGBA8, colorSpace: srgb),
-                  let cover = context.createCGImage(mask.transformed(by: onto), from: square, format: .L8, colorSpace: gray),
-                  let pictureSlot = model.modelDescription.inputDescriptionsByName["image"]?.imageConstraint,
-                  let maskSlot = model.modelDescription.inputDescriptionsByName["mask"]?.imageConstraint
-            else { return nil }
-            let input = try MLDictionaryFeatureProvider(dictionary: [
-                "image": MLFeatureValue(cgImage: picture, constraint: pictureSlot),
-                "mask": MLFeatureValue(cgImage: cover, constraint: maskSlot),
-            ])
-            guard let output = try model.prediction(from: input).featureValue(for: "output")?.imageBufferValue
-            else { return nil }
-            let filled = CIImage(cvPixelBuffer: output).transformed(by: onto.inverted())
-            let blend = CIFilter.blendWithMask()
-            blend.inputImage = filled.clampedToExtent()
-            blend.backgroundImage = canvas
-            blend.maskImage = mask
-            guard let next = blend.outputImage?.cropped(to: square),
-                  // Rendered now, or every pass would be worked out again in the next.
-                  let flat = context.createCGImage(next, from: square, format: .RGBA8, colorSpace: srgb)
-            else { return nil }
-            canvas = CIImage(cgImage: flat)
-        }
-
-        let ring = CIFilter.blendWithMask()
-        ring.inputImage = canvas
-        ring.backgroundImage = CIImage.empty()
-        ring.maskImage = outside(start.insetBy(dx: 4, dy: 4)).clampedToExtent()
-            .applyingGaussianBlur(sigma: 2).cropped(to: square)
-        guard let result = ring.outputImage?.cropped(to: square),
-              let data = context.pngRepresentation(of: result, format: .RGBA8, colorSpace: srgb) else { return nil }
-        return Extension(amount: amount, patch: data)
     }
 
     /// Paints over the masked part, looking at its surroundings.

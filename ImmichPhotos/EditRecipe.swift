@@ -32,15 +32,13 @@ struct EditRecipe: Codable, Equatable {
     var redEye: Bool?
     /// Things removed with Clean Up.
     var cleanups: [Cleanup]?
-    /// Room added around the photo with Extend, after any cleaning up.
-    var extended: Extension?
     /// The image description from Markup, stored in the saved file.
     var caption: String?
 
     /// Immich can crop, turn and flip, but nothing else.
     var fitsImmich: Bool {
         straighten == 0 && vertical == 0 && horizontal == 0 && look == nil && adjustments == nil
-            && markup == nil && redEye == nil && caption == nil && cleanups == nil && extended == nil
+            && markup == nil && redEye == nil && caption == nil && cleanups == nil
     }
 
     /// An adjustment's value; zero ones aren't kept, so an untouched recipe stays equal to a new one.
@@ -71,7 +69,7 @@ struct EditRecipe: Codable, Equatable {
 
     /// The picture with everything but the crop applied, at the origin. `marks` is the drawn markup.
     func straightened(_ source: CIImage, marks: CIImage? = nil) -> CIImage {
-        var image = Extension.apply(extended, to: Cleanup.apply(cleanups, to: source))
+        var image = Cleanup.apply(cleanups, to: source)
         if mirrored { image = image.oriented(.upMirrored) }
         switch turns {
         case 1: image = image.oriented(.left)

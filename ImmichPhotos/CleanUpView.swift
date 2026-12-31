@@ -12,7 +12,6 @@ struct CleanUpView: View {
     @State private var model = CleanUpModel.shared
     @State private var made: [Cleanup] = []
     @State private var picture: UIImage?
-    @State private var stroke: [CGPoint] = []
     @State private var working = false
     @State private var error: String?
 
@@ -63,48 +62,16 @@ struct CleanUpView: View {
     }
 
     private var canvas: some View {
-        GeometryReader { proxy in
-            if let picture {
-                let scale = min(proxy.size.width / picture.size.width, proxy.size.height / picture.size.height)
-                let size = CGSize(width: picture.size.width * scale, height: picture.size.height * scale)
-                Image(uiImage: picture)
-                    .resizable()
-                    .frame(width: size.width, height: size.height)
-                    .overlay {
-                        Path { path in
-                            let points = stroke.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
-                            guard let first = points.first else { return }
-                            path.move(to: first)
-                            for point in points { path.addLine(to: point) }
-                        }
-                        .stroke(.white.opacity(0.55), style: StrokeStyle(lineWidth: brush, lineCap: .round, lineJoin: .round))
-                    }
-                    .overlay { if working { ProgressView().controlSize(.large).tint(.white) } }
-                    .clipped()
-                    .contentShape(.rect)
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                guard model.state == .ready, !working else { return }
-                                stroke.append(CGPoint(x: min(max(value.location.x / size.width, 0), 1),
-                                                      y: min(max(value.location.y / size.height, 0), 1)))
-                            }
-                            .onEnded { value in
-                                guard !stroke.isEmpty, !working else { return }
-                                let moved = hypot(value.translation.width, value.translation.height)
-                                remove(stroke, tapped: moved < 8, width: brush / max(size.width, size.height))
-                            }
-                    )
-                    .accessibilityLabel("Photo to clean up")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+        CleanCanvas(image: picture, brush: brush, working: working, enabled: model.state == .ready) { points, tapped, width in
+            remove(points, tapped: tapped, width: width)
         }
+        .overlay { if working { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) } }
         .padding(.vertical, 12)
     }
 
     private var footer: some View {
         ModelStatus(model: model, tool: "Clean Up",
-                    ready: working ? "Removing…" : "Draw over something, or tap it, to remove it.")
+                    ready: working ? "Removing…" : "Draw over something, or tap it, to remove it. Pinch to zoom.")
     }
 
     /// Where the fraction of the shown picture lies in the uploaded one.
@@ -139,7 +106,6 @@ struct CleanUpView: View {
             } catch {
                 self.error = error.localizedDescription
             }
-            stroke = []
             working = false
         }
     }

@@ -8,10 +8,14 @@ struct PhotoViewer: View {
     /// Tells the grid which photo is out of its place, scrolling to it if needed.
     let onShowing: (String) -> Void
     let onClose: () -> Void
+    /// The photo has arrived back on its thumbnail.
+    let onLanded: (String) -> Void
 
-    // The photo travelling between its thumbnail and the screen. Nil while the viewer is at rest.
-    @State private var flight: CGRect?
-    @State private var flightImage: UIImage?
+    @State private var flight = Flight()
+    @State private var motion = InfoMotion()
+    /// True while a finger is pulling the details up.
+    @State private var raising = false
+    @GestureState private var touching = false
     @State private var landed = false
     @State private var places: [String: String] = [:]
     @State private var progress = 0.0
@@ -45,14 +49,14 @@ struct PhotoViewer: View {
     @State private var index = 0
 
     init(store: LibraryStore, client: ImmichClient, start: String, cellFrame: @escaping (String) -> CGRect?,
-         onShowing: @escaping (String) -> Void, onClose: @escaping () -> Void) {
+         onShowing: @escaping (String) -> Void, onClose: @escaping () -> Void,
+         onLanded: @escaping (String) -> Void) {
         self.store = store
         self.client = client
         self.cellFrame = cellFrame
         self.onShowing = onShowing
         self.onClose = onClose
-        _flight = State(initialValue: cellFrame(start))
-        _flightImage = State(initialValue: Thumbnail.cached(start))
+        self.onLanded = onLanded
         _current = State(initialValue: start)
         _pagerID = State(initialValue: start)
     }
@@ -65,14 +69,21 @@ struct PhotoViewer: View {
             .scrollDisabled(dragging == true)
             .scaleEffect(dragScale)
             .offset(drag)
-            .opacity((flight == nil || landed) && !closing ? 1 : 0)
+            // While the details are up, they show the photo themselves.
+            .opacity(landed && !closing && !showInfo ? 1 : 0)
             .animation(nil, value: landed)
+            .animation(nil, value: showInfo)
             .simultaneousGesture(pullDown)
-            .overlay { flightLayer }
+            // A gesture the system takes away never ends, and would block the next one.
+            .onChange(of: touching) { _, touching in
+                if !touching { release() }
+            }
+            .background { measure }
             .overlay {
                 if showInfo, let item {
                     InfoPanel(item: item, client: client, version: infoVersion, closing: infoClosing,
-                              resting: restingFrame(aspect: item.aspect)) {
+                              resting: restingFrame(aspect: item.aspect), motion: motion, held: raising,
+                              corner: corner(for: item.aspect)) {
                         dating = item
                     } adjustLocation: {
                         locating = item
@@ -194,7 +205,7 @@ struct PhotoViewer: View {
 
     // MARK: Opening and closing
 
-    private static let flying = Animation.spring(duration: 0.25, bounce: 0.08)
+    private static let flying = Animation.spring(duration: 0.32, bounce: 0.08)
 
     private var dragScale: CGFloat { max(1 - max(drag.height, 0) / 900, 0.55) }
     private var dragFade: Double { max(1 - max(drag.height, 0) / 320, 0) }
@@ -205,18 +216,12 @@ struct PhotoViewer: View {
         PhotoLayout.frame(aspect: aspect, screen: screen, chrome: !chromeHidden)
     }
 
-    /// The bare photo. Filling its frame makes a square thumbnail uncrop as the frame grows.
-    private var flightLayer: some View {
+    private func corner(for aspect: CGFloat) -> CGFloat {
+        PhotoLayout.corner(of: restingFrame(aspect: aspect), screen: screen, chrome: !chromeHidden)
+    }
+
+    private var measure: some View {
         GeometryReader { proxy in
-            if let flight {
-                Color(.secondarySystemBackground)
-                    .frame(width: flight.width, height: flight.height)
-                    .overlay {
-                        if let flightImage { Image(uiImage: flightImage).resizable().scaledToFill() }
-                    }
-                    .clipShape(.rect(cornerRadius: chromeHidden ? 0 : PhotoLayout.corner * progress))
-                    .position(x: flight.midX, y: flight.midY)
-            }
             Color.clear
                 .onAppear {
                     screen = proxy.size
@@ -225,91 +230,118 @@ struct PhotoViewer: View {
                 .onChange(of: proxy.size) { _, size in screen = size }
         }
         .ignoresSafeArea()
-        .allowsHitTesting(false)
     }
 
-    private var aspect: CGFloat {
-        if let flightImage { flightImage.size.width / flightImage.size.height } else { item?.aspect ?? 1 }
+    private func aspect(of image: UIImage?) -> CGFloat {
+        if let image, image.size.height > 0 { image.size.width / image.size.height } else { item?.aspect ?? 1 }
     }
 
     private func open() {
         onShowing(current)
-        if flightImage == nil, let item {
-            Task { flightImage = await Thumbnail.load(item, client: client) }
+        let id = current
+        // Without a thumbnail to fly from, or a picture to fly, just fade in.
+        guard let from = cellFrame(id), let picture = Sharp.picture(id) else {
+            landed = true
+            withAnimation(Self.flying) { progress = 1 }
+            return
         }
-        Task {
-            // Let the photo be drawn on its thumbnail before it sets off.
-            try? await Task.sleep(for: .milliseconds(30))
-            guard flight != nil else {
-                withAnimation(Self.flying) { progress = 1 }
-                return
-            }
-            // Wait for the spring to settle fully, or the last bit jumps.
-            withAnimation(Self.flying, completionCriteria: .removed) {
-                flight = restingFrame(aspect: aspect)
-                progress = 1
-            } completion: {
-                guard !closing else { return }
-                landed = true
-                withAnimation(.easeOut(duration: 0.15)) { flight = nil }
-            }
+        flight.image = picture
+        flight.lift(at: from, radius: 0)
+        let shape = aspect(of: picture)
+        flight.fly(to: restingFrame(aspect: shape), radius: corner(for: shape), duration: 0.36) {
+            guard !closing else { return }
+            landed = true
+            flight.land()
         }
+        withAnimation(Self.flying) { progress = 1 }
     }
 
     private func close() {
         guard !closing else { return }
         closing = true
-        onShowing(current)  // brings its thumbnail on screen if you swiped far
-        flightImage = Thumbnail.cached(current)
-        if flightImage == nil, let item {
-            Task { flightImage = await Thumbnail.load(item, client: client) }
+        showInfo = false
+        let picture = Sharp.picture(current)
+        // Start from wherever the photo is now, including a drag or a flight still under way.
+        if !flight.isUp || landed {
+            let rest = restingFrame(aspect: aspect(of: picture))
+            let size = CGSize(width: rest.width * dragScale, height: rest.height * dragScale)
+            let center = CGPoint(x: screen.width / 2 + (rest.midX - screen.width / 2) * dragScale + drag.width,
+                                 y: screen.height / 2 + (rest.midY - screen.height / 2) * dragScale + drag.height)
+            flight.image = picture
+            flight.lift(at: CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                                   width: size.width, height: size.height),
+                        radius: corner(for: aspect(of: picture)) * dragScale)
         }
-        // Start from wherever the photo is now, including a drag.
-        let rest = restingFrame(aspect: aspect)
-        let size = CGSize(width: rest.width * dragScale, height: rest.height * dragScale)
-        let center = CGPoint(x: screen.width / 2 + (rest.midX - screen.width / 2) * dragScale + drag.width,
-                             y: screen.height / 2 + (rest.midY - screen.height / 2) * dragScale + drag.height)
-        flight = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
-                        width: size.width, height: size.height)
+        onShowing(current)  // brings its thumbnail on screen if you swiped far
         progress *= dragFade
         drag = .zero
         Task {
-            // Give the grid a moment to lay out the cell it scrolled to.
-            try? await Task.sleep(for: .milliseconds(40))
-            withAnimation(Self.flying, completionCriteria: .removed) {
-                progress = 0
-                if let target = cellFrame(current) { flight = target } else { flight = nil }
-            } completion: {
-                onClose()
+            // A cell just scrolled to needs a moment to report where it is.
+            if cellFrame(current) == nil { try? await Task.sleep(for: .milliseconds(50)) }
+            let target = cellFrame(current)
+            // The grid takes taps again as soon as it can be seen, while the photo is still on its way.
+            let id = current
+            withAnimation(Self.flying) { progress = 0 } completion: { onClose() }
+            let middle = CGRect(x: screen.width / 2 - 40, y: screen.height / 2 - 40, width: 80, height: 80)
+            if target == nil { flight.land(fading: 0.25) }
+            flight.fly(to: target ?? middle, radius: 0, duration: 0.34) {
+                onLanded(id)
+                // The thumbnail is back underneath before this one goes.
+                flight.land(fading: 0.05)
             }
         }
     }
 
-    /// Pull the photo down to close, as in Photos.
+    private func openInfo() {
+        motion.progress = 0
+        infoClosing = false
+        showInfo = true
+    }
+
+    /// Pull the photo down to close, or up for its details, as in Photos.
     private var pullDown: some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .updating($touching) { _, touching, _ in touching = true }
             .onChanged { value in
+                let move = value.translation
                 if dragging == nil {
-                    let move = value.translation
-                    dragging = !zoomed && !closing && move.height > abs(move.width)
+                    let upright = abs(move.height) > abs(move.width)
+                    dragging = !zoomed && !closing && !showInfo && upright && move.height > 0
+                    if !zoomed && !closing && !showInfo && upright && move.height < 0 {
+                        raising = true
+                        openInfo()
+                    }
                 }
-                if dragging == true { drag = value.translation }
+                if dragging == true { drag = move }
+                if raising { motion.progress = min(max(-move.height / 320, 0), 1) }
             }
             .onEnded { value in
-                let wasDragging = dragging == true
-                dragging = nil
-                guard wasDragging else {
-                    // A swipe up opens the details.
-                    let move = value.translation
-                    if !zoomed && !closing && -move.height > max(abs(move.width), 80) { showInfo = true }
-                    return
-                }
-                if drag.height > 120 || value.predictedEndTranslation.height > 320 {
+                if dragging == true && (drag.height > 110 || value.predictedEndTranslation.height > 300) {
+                    dragging = nil
                     close()
+                } else if raising {
+                    raising = false
+                    dragging = nil
+                    if motion.progress > 0.35 || value.velocity.height < -300 {
+                        withAnimation(InfoPanel.sliding) { motion.progress = 1 }
+                    } else {
+                        infoClosing = true
+                    }
                 } else {
-                    withAnimation(Self.flying) { drag = .zero }
+                    release()
                 }
             }
+    }
+
+    /// Puts everything back after a pull that wasn't finished.
+    private func release() {
+        guard !closing else { return }
+        dragging = nil
+        if raising {
+            raising = false
+            infoClosing = true
+        }
+        if drag != .zero { withAnimation(Self.flying) { drag = .zero } }
     }
 
     /// Photos sit this far apart on each side while swiping between them.
@@ -367,7 +399,7 @@ struct PhotoViewer: View {
             circle("chevron.backward", "Back") { close() }
             Spacer()
             if let item {
-                Button { showInfo = true } label: {
+                Button { openInfo() } label: {
                     VStack(spacing: 0) {
                         Text(place ?? day(item.date)).font(.subheadline.weight(.semibold))
                         Text(subtitle(item.date)).font(.caption2)
@@ -464,7 +496,7 @@ struct PhotoViewer: View {
                     perform { try await store.toggleFavorite($0) }
                 }
                 Button("Info", systemImage: showInfo && !infoClosing ? "info.circle.fill" : "info.circle") {
-                    if showInfo { infoClosing = true } else { showInfo = true }
+                    if showInfo { infoClosing = true } else { openInfo() }
                 }
                 Button("Edit", systemImage: "slider.horizontal.3") {
                     slideshow = false

@@ -62,6 +62,12 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
+/// How far up the details are, from 0 to 1. A finger or a spring moves it.
+@MainActor @Observable
+final class InfoMotion {
+    var progress = 0.0
+}
+
 /// What the info panel knows about one photo, wherever it is stored.
 struct PhotoInfo {
     var name: String?
@@ -145,6 +151,11 @@ struct InfoPanel: View {
     let closing: Bool
     /// Where the photo was before the panel opened.
     let resting: CGRect
+    let motion: InfoMotion
+    /// Whether a finger is moving the panel right now.
+    let held: Bool
+    /// How round the photo is where it starts.
+    let corner: CGFloat
     let adjustDate: () -> Void
     let adjustLocation: () -> Void
     let close: () -> Void
@@ -156,7 +167,11 @@ struct InfoPanel: View {
 
     @State private var info: PhotoInfo
     @State private var image: UIImage?
-    @State private var raised = false
+    /// The map is slow to make, so it waits until nothing is moving.
+    @State private var settled = false
+    @State private var leavingNow = false
+    /// How far the list is pulled past its top.
+    @State private var pull = 0.0
     @State private var caption = ""
     @State private var loaded = false
     @State private var choosingKeywords = false
@@ -164,7 +179,10 @@ struct InfoPanel: View {
     @FocusState private var writing: Bool
     @State private var scroll = ScrollPosition()
 
+    static let sliding = Animation.spring(duration: 0.38, bounce: 0)
+
     init(item: LibraryItem, client: ImmichClient, version: Int, closing: Bool, resting: CGRect,
+         motion: InfoMotion, held: Bool, corner: CGFloat,
          adjustDate: @escaping () -> Void, adjustLocation: @escaping () -> Void, close: @escaping () -> Void,
          failed: @escaping (String) -> Void, typing: @escaping (Bool) -> Void, leaving: @escaping () -> Void) {
         self.item = item
@@ -172,6 +190,9 @@ struct InfoPanel: View {
         self.version = version
         self.closing = closing
         self.resting = resting
+        self.motion = motion
+        self.held = held
+        self.corner = corner
         self.adjustDate = adjustDate
         self.adjustLocation = adjustLocation
         self.close = close
@@ -185,34 +206,53 @@ struct InfoPanel: View {
         GeometryReader { proxy in
             let full = min(proxy.size.width / item.aspect, proxy.size.height)
             let shown = min(full, proxy.size.height * 0.56)
+            let way = motion.progress
+            let width = resting.width + (proxy.size.width - resting.width) * way
+            let height = resting.height + (shown - resting.height) * way
             ScrollView {
                 VStack(spacing: 10) {
-                    picture
-                        .frame(width: raised ? proxy.size.width : resting.width,
-                               height: raised ? shown : resting.height)
-                        .clipped()
-                        .frame(width: proxy.size.width)
-                        .padding(.top, raised ? 0 : resting.minY)
-                        .onTapGesture(perform: dismiss)
+                    // The room it takes never changes, so the cards aren't laid out again on every frame.
+                    Color.clear
+                        .frame(width: proxy.size.width, height: shown)
+                        .overlay(alignment: .top) {
+                            picture
+                                .frame(width: width, height: height)
+                                .clipShape(.rect(cornerRadius: corner * (1 - way)))
+                                .contentShape(.rect)
+                                .onTapGesture(perform: dismiss)
+                                .offset(y: resting.minY * (1 - way))
+                        }
+                        .zIndex(1)
                     cards
                         // Text that loads mid-slide then travels with its card.
                         .geometryGroup()
                         .padding(.horizontal, 16)
-                        .opacity(raised ? 1 : 0)
+                        .offset(y: (proxy.size.height - shown) * (1 - way))
+                        .opacity(min(way * 1.6, 1))
                 }
                 .padding(.bottom, 110)
             }
             .scrollPosition($scroll)
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
-            // Pulling past the top puts the photo back.
-            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top < -60 } action: { _, pulled in
-                if pulled { dismiss() }
+            // Pulling past the top and letting go puts the photo back.
+            .onScrollGeometryChange(for: Double.self) { -($0.contentOffset.y + $0.contentInsets.top) } action: { _, value in
+                pull = value
+            }
+            .onScrollPhaseChange { old, new in
+                if old == .interacting && new != .interacting && pull > 50 { dismiss() }
             }
         }
-        .background(Color(.systemBackground))
+        .background(Color(.systemBackground).opacity(motion.progress))
         .ignoresSafeArea(.container)
-        .onAppear { withAnimation(.spring(duration: 0.3)) { raised = true } }
+        .onAppear {
+            // A finger pulling it up sets the pace itself.
+            if !held { withAnimation(Self.sliding) { motion.progress = 1 } }
+        }
+        .task {
+            try? await Task.sleep(for: .milliseconds(450))
+            withAnimation(.easeOut(duration: 0.2)) { settled = true }
+        }
         .task(id: "\(item.id) \(item.date) \(version)") {
             info = await PhotoInfo.load(item, client: client)
             caption = info.caption
@@ -257,13 +297,14 @@ struct InfoPanel: View {
     }
 
     private func dismiss() {
-        guard raised else { return }
+        guard !leavingNow else { return }
+        leavingNow = true
         leaving()
         saveCaption()
         writing = false
-        withAnimation(.spring(duration: 0.3)) {
+        withAnimation(Self.sliding) {
             scroll.scrollTo(edge: .top)
-            raised = false
+            motion.progress = 0
         } completion: {
             close()
         }
@@ -283,7 +324,8 @@ struct InfoPanel: View {
     }
 
     @ViewBuilder private var picture: some View {
-        if let image = image ?? Thumbnail.cached(item.id) {
+        // The viewer's picture is already sharp, so nothing changes as it starts to move.
+        if let image = image ?? Sharp.picture(item.id) {
             Color.clear.overlay { Image(uiImage: image).resizable().scaledToFill() }.contentShape(.rect)
         } else {
             Color.clear
@@ -346,20 +388,26 @@ struct InfoPanel: View {
 
             if let place = info.place {
                 VStack(alignment: .leading, spacing: 8) {
-                    Map(initialPosition: .region(MKCoordinateRegion(
-                        center: place, latitudinalMeters: 1500, longitudinalMeters: 1500)), interactionModes: []) {
-                        Marker("", coordinate: place).tint(.blue)
-                    }
-                    .id("\(place.latitude) \(place.longitude)")
-                    .frame(height: 140)
-                    .clipShape(.rect(cornerRadius: 10))
-                    .overlay {
-                        Color.clear
-                            .contentShape(.rect)
-                            .onTapGesture { showingMap = true }
-                            .accessibilityLabel("Show Map")
-                            .accessibilityAddTraits(.isButton)
-                    }
+                    Color(.tertiarySystemBackground)
+                        .frame(height: 140)
+                        .overlay {
+                            if settled {
+                                Map(initialPosition: .region(MKCoordinateRegion(
+                                    center: place, latitudinalMeters: 1500, longitudinalMeters: 1500)),
+                                    interactionModes: []) {
+                                    Marker("", coordinate: place).tint(.blue)
+                                }
+                                .id("\(place.latitude) \(place.longitude)")
+                            }
+                        }
+                        .clipShape(.rect(cornerRadius: 10))
+                        .overlay {
+                            Color.clear
+                                .contentShape(.rect)
+                                .onTapGesture { showingMap = true }
+                                .accessibilityLabel("Show Map")
+                                .accessibilityAddTraits(.isButton)
+                        }
                     Button("Adjust", action: adjustLocation)
                 }
                 .card()

@@ -150,12 +150,15 @@ struct LibraryView: View {
                 frames.byID[id]
             } onShowing: { id in
                 lifted = id
-                if frames.byID[id] == nil { position.scrollTo(id: id, anchor: .center) }
+                // One that is off screen is scrolled to, so there is somewhere to fly back to.
+                if frames.byID[id].map(gridFrame.intersects) != true { position.scrollTo(id: id, anchor: .center) }
             } onClose: {
                 withoutAnimation {
                     self.opened = nil
-                    lifted = nil
                 }
+            } onLanded: { id in
+                // Another photo may have been opened in the meantime.
+                if lifted == id { lifted = nil }
             }
             .presentationBackground(.clear)
         }

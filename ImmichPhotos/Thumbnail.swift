@@ -25,6 +25,7 @@ struct Thumbnail: View {
     /// Drops every loaded picture, after one of them changed.
     static func reload() {
         cache.removeAllObjects()
+        Sharp.cache.removeAllObjects()
         URLCache.shared.removeAllCachedResponses()
         revision += 1
     }
