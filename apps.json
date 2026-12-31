@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.5",
+          "buildVersion": "10",
+          "date": "2026-12-31",
+          "localizedDescription": "Markup (drawing, text, shapes, stickers, loupe, signature, image description), editor menu with Copy and Paste Edits, Save as Duplicate, Red Eye and Light or Dark appearance, and a fading Adjust dial strip.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.5/ImmichPhotos.ipa",
+          "size": 7738795,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.4",
           "buildVersion": "8",
           "date": "2026-12-31",
@@ -54,11 +63,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.4",
+      "version": "0.5",
       "versionDate": "2026-12-31",
-      "versionDescription": "Adjust tab with Auto and 15 dials, Filters tab with strength, and a scrolling aspect ratio row when cropping.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.4/ImmichPhotos.ipa",
-      "size": 7673607
+      "versionDescription": "Markup (drawing, text, shapes, stickers, loupe, signature, image description), editor menu with Copy and Paste Edits, Save as Duplicate, Red Eye and Light or Dark appearance, and a fading Adjust dial strip.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.5/ImmichPhotos.ipa",
+      "size": 7738795
     }
   ],
   "news": []
