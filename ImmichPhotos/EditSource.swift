@@ -43,13 +43,51 @@ struct EditSource {
         }
     }
 
+    /// Faces' red eyes, found and darkened by Core Image.
+    static func withoutRedEye(_ image: CIImage) -> CIImage {
+        image.autoAdjustmentFilters(options: [.enhance: false, .redEye: true]).reduce(image) { result, filter in
+            filter.setValue(result, forKey: kCIInputImageKey)
+            return filter.outputImage ?? result
+        }
+    }
+
+    /// The finished picture at full size, red eye and markup included.
+    private func finished(_ recipe: EditRecipe) async -> CIImage {
+        let base = recipe.redEye == true ? Self.withoutRedEye(image) : image
+        let size = recipe.turns % 2 == 1 ? CGSize(width: image.extent.height, height: image.extent.width) : image.extent.size
+        let marks = await recipe.markup?.overlay(size: size, turns: recipe.turns, mirrored: recipe.mirrored)
+        return recipe.apply(to: base, marks: marks)
+    }
+
+    /// Adds the result as a photo of its own.
+    func duplicate(_ recipe: EditRecipe, of item: LibraryItem, store: LibraryStore, client: ImmichClient) async throws {
+        let data = try Self.jpeg(await finished(recipe), from: image, caption: recipe.caption)
+        if item.isOnDevice {
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .photo, data: data, options: nil)
+                request.creationDate = item.date
+            }
+            await store.reloadDevice()
+        } else {
+            let name = ((item.fileName ?? "photo") as NSString).deletingPathExtension + "_edited.jpg"
+            try await client.upload(data, named: name, taken: item.date)
+            await store.loadServer()
+        }
+    }
+
     /// A JPEG of the result with the camera details of the source.
-    private static func jpeg(_ result: CIImage, from source: CIImage) throws -> Data {
+    private static func jpeg(_ result: CIImage, from source: CIImage, caption: String?) throws -> Data {
         // The pixels are already upright, so the old rotation tag has to go.
         var details = source.properties
         details[kCGImagePropertyOrientation as String] = 1
         if var tiff = details[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
             tiff[kCGImagePropertyTIFFOrientation as String] = 1
+            details[kCGImagePropertyTIFFDictionary as String] = tiff
+        }
+        if let caption {
+            var tiff = details[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
+            tiff[kCGImagePropertyTIFFImageDescription as String] = caption
             details[kCGImagePropertyTIFFDictionary as String] = tiff
         }
         guard let data = context.jpegRepresentation(
@@ -65,11 +103,11 @@ struct EditSource {
 
     /// Saves without touching the uploaded or original file, so it can be undone.
     func save(_ recipe: EditRecipe, of item: LibraryItem, store: LibraryStore, client: ImmichClient) async throws {
-        let full = recipe.apply(to: image)
+        let full = await finished(recipe)
         switch item.source {
         // Immich can't keep straighten or perspective as an edit, so the result becomes a new photo.
         case .server where !recipe.fitsImmich:
-            let data = try Self.jpeg(full, from: image)
+            let data = try Self.jpeg(full, from: image, caption: recipe.caption)
             let name = ((item.fileName ?? "photo") as NSString).deletingPathExtension + "_edited.jpg"
             try await client.upload(data, named: name, taken: item.date)
             await store.loadServer()
@@ -85,10 +123,13 @@ struct EditSource {
             var output: PHContentEditingOutput?
             if recipe != EditRecipe(), let input {
                 let made = PHContentEditingOutput(contentEditingInput: input)
-                made.adjustmentData = PHAdjustmentData(formatIdentifier: Self.format, formatVersion: "1",
-                                                       data: try JSONEncoder().encode(recipe))
+                // Photos allows about 2 MB of edit data. Past that the next edit starts from the result.
+                let kept = try JSONEncoder().encode(recipe)
+                let fits = kept.count < 1_900_000
+                made.adjustmentData = PHAdjustmentData(formatIdentifier: fits ? Self.format : Self.format + ".flat",
+                                                       formatVersion: "1", data: fits ? kept : Data())
                 // Ask for JPEG: by default iOS expects the format of the original.
-                try Self.jpeg(full, from: image).write(to: made.renderedContentURL(for: .jpeg))
+                try Self.jpeg(full, from: image, caption: recipe.caption).write(to: made.renderedContentURL(for: .jpeg))
                 output = made
             }
             try await PHPhotoLibrary.shared().performChanges {

@@ -1,4 +1,5 @@
 import CoreImage
+import PaperKit
 import SwiftUI
 
 /// Adjusting, filtering and cropping, laid out as in Photos.
@@ -72,6 +73,23 @@ struct EditView: View {
     @State private var saving = false
     @State private var error: String?
     @State private var confirmCopy = false
+    /// The markup drawn at preview size, and the preview without red eyes.
+    @State private var marks: CIImage?
+    @State private var noRedEye: CIImage?
+    /// Set while Markup is open.
+    @State private var drawing: Drawing?
+    /// Edits picked up with Copy Edits, for any photo until the app closes.
+    private static var copied: EditRecipe?
+    @AppStorage("editorAppearance") private var appearance = "system"
+    @Environment(\.colorScheme) private var systemScheme
+
+    private struct Drawing {
+        let picture: UIImage
+        let marks: PaperMarkup
+        /// The part of the whole picture's canvas that is shown.
+        let part: CGRect
+        let canvas: CGSize
+    }
 
     /// A finger is still changing something.
     private var busy: Bool { held != nil || turning || fading }
@@ -85,8 +103,27 @@ struct EditView: View {
             canvas
             controls
         }
-        .background(Color.black.ignoresSafeArea())
-        .environment(\.colorScheme, .dark)
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .overlay {
+            if let drawing {
+                MarkupView(picture: drawing.picture, marks: drawing.marks, caption: recipe.caption ?? "") {
+                    withAnimation(.easeInOut(duration: 0.2)) { self.drawing = nil }
+                } done: { marks, caption in
+                    finishMarkup(marks, caption: caption, drawing)
+                }
+                .transition(.opacity)
+            }
+        }
+        .environment(\.colorScheme, appearance == "light" ? .light : appearance == "dark" ? .dark : systemScheme)
+        .task(id: [recipe.markup?.data.hashValue ?? 0, recipe.turns, recipe.mirrored ? 1 : 0, source == nil ? 0 : 1]) {
+            guard let small else { return }
+            let size = recipe.turns % 2 == 1
+                ? CGSize(width: small.extent.height, height: small.extent.width) : small.extent.size
+            let made = await recipe.markup?.overlay(size: size, turns: recipe.turns, mirrored: recipe.mirrored)
+            guard !Task.isCancelled else { return }
+            marks = made
+            draw()
+        }
         .accessibilityAddTraits(.isModal)
         .overlay { if saving || source == nil && error == nil { ProgressView().controlSize(.large) } }
         .task { await load() }
@@ -101,7 +138,7 @@ struct EditView: View {
             if !busy { record() }
         }
         .onChange(of: busy) { if !busy { record() } }
-        .confirmationDialog("Immich can't store straighten, perspective, adjustments or filters on a photo. The original stays as it is.",
+        .confirmationDialog("Immich can't store straighten, perspective, adjustments, filters or markup on a photo. The original stays as it is.",
                             isPresented: $confirmCopy, titleVisibility: .visible) {
             Button("Save as New Photo", action: save)
         }
@@ -131,8 +168,125 @@ struct EditView: View {
     }
 
     private func draw() {
+        guard let base = base else { return }
+        picture = EditSource.picture(recipe.straightened(base, marks: marks))
+    }
+
+    /// The preview to work from.
+    private var base: CIImage? { recipe.redEye == true ? noRedEye ?? small : small }
+
+    // MARK: Markup and the menu
+
+    private func openMarkup() {
+        guard let base, let whole = EditSource.picture(recipe.straightened(base)) else { return }
+        let canvas = MarkupLayer.canvas(for: whole.size)
+        let crop = recipe.crop
+        let part = CGRect(x: crop.minX * canvas.width, y: crop.minY * canvas.height,
+                          width: crop.width * canvas.width, height: crop.height * canvas.height)
+        var shown = recipe.markup?.marks(on: canvas, turns: recipe.turns, mirrored: recipe.mirrored)
+            ?? PaperMarkup(bounds: CGRect(origin: .zero, size: canvas))
+        shown.transformContent(CGAffineTransform(translationX: -part.minX, y: -part.minY))
+        shown.bounds = CGRect(origin: .zero, size: part.size)
+        withAnimation(.easeInOut(duration: 0.2)) {
+            drawing = Drawing(picture: cut(whole), marks: shown, part: part, canvas: canvas)
+        }
+    }
+
+    private func finishMarkup(_ marked: PaperMarkup, caption: String, _ from: Drawing) {
+        var whole = marked
+        whole.transformContent(CGAffineTransform(translationX: from.part.minX, y: from.part.minY))
+        whole.bounds = CGRect(origin: .zero, size: from.canvas)
+        let empty = whole.subelements.count == 0
+        Task {
+            let data = empty ? nil : try? await whole.dataRepresentation()
+            var next = recipe
+            next.markup = data.map { MarkupLayer(data: $0, turns: recipe.turns, mirrored: recipe.mirrored) }
+            next.caption = caption.isEmpty ? nil : caption
+            recipe = next
+            withAnimation(.easeInOut(duration: 0.2)) { drawing = nil }
+        }
+    }
+
+    private func copyEdits() { Self.copied = recipe }
+
+    /// Brings over the looks, not the crop or the markup.
+    private func pasteEdits() {
+        guard let copied = Self.copied else { return }
+        var next = recipe
+        (next.look, next.amount) = (copied.look, copied.amount)
+        (next.adjustments, next.auto) = (copied.adjustments, copied.auto)
+        recipe = next
+        withAnimation { centered = next.look?.rawValue ?? "" }
+    }
+
+    private func duplicate() {
+        guard let source else { return }
+        saving = true
+        Task {
+            do {
+                try await source.duplicate(recipe, of: item, store: store, client: client)
+                say("SAVED AS A NEW PHOTO")
+            } catch {
+                if (error as NSError).code != 3072 { self.error = error.localizedDescription }
+            }
+            saving = false
+        }
+    }
+
+    private func toggleRedEye() {
+        guard recipe.redEye != true else { recipe.redEye = nil; return }
         guard let small else { return }
-        picture = EditSource.picture(recipe.straightened(small))
+        if small.autoAdjustmentFilters(options: [.enhance: false, .redEye: true]).isEmpty {
+            say("NO RED EYE FOUND")
+        } else {
+            noRedEye = EditSource.withoutRedEye(small)
+            recipe.redEye = true
+        }
+    }
+
+    private func say(_ text: String) {
+        withAnimation { notice = text }
+        notices += 1
+    }
+
+    private var moreMenu: some View {
+        Menu("More", systemImage: "ellipsis") {
+            Section {
+                Button("Copy Edits", systemImage: "doc.on.doc", action: copyEdits)
+                    .disabled(recipe.look == nil && recipe.adjustments == nil)
+                Button("Paste Edits", systemImage: "doc.on.clipboard", action: pasteEdits)
+                    .disabled(Self.copied == nil)
+            }
+            Section {
+                Button("Save as Duplicate", systemImage: "plus.square.on.square", action: duplicate)
+                    .disabled(recipe == EditRecipe() || saving)
+                Button("Revert to Original", systemImage: "arrow.counterclockwise") {
+                    recipe = EditRecipe()
+                    ratio = .freeform
+                    withAnimation { centered = "" }
+                }
+                .disabled(recipe == EditRecipe())
+            }
+            Section {
+                Picker(selection: $appearance) {
+                    Text("System").tag("system")
+                    Text("Dark").tag("dark")
+                    Text("Light").tag("light")
+                } label: {
+                    Label("Appearance", systemImage: "circle.lefthalf.filled")
+                }
+                .pickerStyle(.menu)
+            }
+            Section {
+                Button("Undo", systemImage: "arrow.uturn.backward") { go(to: step - 1) }
+                    .disabled(step == 0)
+                Button("Redo", systemImage: "arrow.uturn.forward") { go(to: step + 1) }
+                    .disabled(step + 1 >= history.count)
+            }
+            Section {
+                Button("Red Eye", systemImage: recipe.redEye == true ? "eye" : "eye.slash", action: toggleRedEye)
+            }
+        }
     }
 
     private func record() {
@@ -207,6 +361,7 @@ struct EditView: View {
                     var fresh = EditRecipe()
                     (fresh.look, fresh.amount) = (recipe.look, recipe.amount)
                     (fresh.adjustments, fresh.auto) = (recipe.adjustments, recipe.auto)
+                    (fresh.markup, fresh.redEye, fresh.caption) = (recipe.markup, recipe.redEye, recipe.caption)
                     recipe = fresh
                     ratio = .freeform
                     if let size = source?.image.extent.size { landscape = size.width > size.height }
@@ -222,10 +377,8 @@ struct EditView: View {
                 Button("Aspect Ratio", systemImage: choosingRatio ? "aspectratio.fill" : "aspectratio") {
                     withAnimation(.easeInOut(duration: 0.2)) { choosingRatio.toggle() }
                 }
-                Menu("More", systemImage: "ellipsis") {
-                    // Markup isn't built yet.
-                    Button("Markup", systemImage: "pencil.tip.crop.circle") {}.disabled(true)
-                }
+                Button("Markup", systemImage: "pencil.tip.crop.circle", action: openMarkup)
+                moreMenu
             }
             .modifier(Pill())
         }
@@ -246,18 +399,8 @@ struct EditView: View {
             Text(tool == .adjust ? "ADJUST" : "FILTERS").font(.footnote).foregroundStyle(.secondary)
             Spacer()
             HStack(spacing: 22) {
-                // Markup isn't built yet.
-                Button("Markup", systemImage: "pencil.tip.crop.circle") {}
-                    .disabled(true)
-                    .opacity(0.35)
-                Menu("More", systemImage: "ellipsis") {
-                    Button("Revert to Original") {
-                        recipe = EditRecipe()
-                        ratio = .freeform
-                        withAnimation { centered = "" }
-                    }
-                    .disabled(recipe == EditRecipe())
-                }
+                Button("Markup", systemImage: "pencil.tip.crop.circle", action: openMarkup)
+                moreMenu
             }
             .modifier(Pill())
         }
@@ -285,7 +428,25 @@ struct EditView: View {
     }
 
     @ViewBuilder private var canvas: some View {
-        if tool == .crop { cropCanvas } else { toneCanvas }
+        Group {
+            if tool == .crop { cropCanvas } else { toneCanvas }
+        }
+        .overlay(alignment: .top) {
+            if let notice {
+                Text(notice)
+                    .font(.caption)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color(.secondarySystemBackground).opacity(0.9), in: .rect(cornerRadius: 6))
+                    .padding(.top, 44)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .task(id: notices) {
+            guard notice != nil, (try? await Task.sleep(for: .seconds(1.8))) != nil else { return }
+            withAnimation { notice = nil }
+        }
     }
 
     private var toneCanvas: some View {
@@ -299,7 +460,7 @@ struct EditView: View {
                             .font(.caption)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(.black.opacity(0.45), in: .rect(cornerRadius: 5))
+                            .background(Color(.secondarySystemBackground).opacity(0.75), in: .rect(cornerRadius: 5))
                             .padding(.bottom, 10)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -333,7 +494,7 @@ struct EditView: View {
                         path.addRect(CGRect(origin: .zero, size: proxy.size).insetBy(dx: -50, dy: -50))
                         path.addRect(frame)
                     }
-                    .fill(.black.opacity(0.65), style: FillStyle(eoFill: true))
+                    .fill(Color(.systemBackground).opacity(0.65), style: FillStyle(eoFill: true))
                     .allowsHitTesting(false)
                     CropFrame(frame: frame, lines: turning ? 8 : held == nil ? 0 : 2)
                         .allowsHitTesting(false)
@@ -356,22 +517,6 @@ struct EditView: View {
             }
         }
         .clipped()
-        .overlay(alignment: .top) {
-            if let notice {
-                Text(notice)
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.black.opacity(0.7), in: .rect(cornerRadius: 6))
-                    .padding(.top, 44)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
-        }
-        .task(id: notices) {
-            guard notice != nil, (try? await Task.sleep(for: .seconds(1.8))) != nil else { return }
-            withAnimation { notice = nil }
-        }
     }
 
     /// Where the whole picture goes so that the kept part fills the space.
@@ -534,14 +679,14 @@ struct EditView: View {
                         Group {
                             if dial == kind && (turning || amount != 0) {
                                 Text("\(Int(amount.rounded()))").font(.subheadline.monospacedDigit())
-                                    .foregroundStyle(amount > 0 ? .yellow : .white)
+                                    .foregroundStyle(amount > 0 ? Color.yellow : .primary)
                             } else {
                                 Image(systemName: symbol(kind))
                             }
                         }
                         .frame(width: 44, height: 44)
                         .background {
-                            Circle().stroke(.white.opacity(dial == kind ? 0.9 : 0.3), lineWidth: 1.5)
+                            Circle().stroke(.primary.opacity(dial == kind ? 0.9 : 0.3), lineWidth: 1.5)
                         }
                         .contentShape(.circle)
                     }
@@ -573,7 +718,7 @@ struct EditView: View {
                             .foregroundStyle(choice == ratio ? .primary : .secondary)
                             .padding(.horizontal, 10)
                             .frame(height: 28)
-                            .background(.white.opacity(choice == ratio ? 0.18 : 0), in: .capsule)
+                            .background(.primary.opacity(choice == ratio ? 0.18 : 0), in: .capsule)
                             .contentShape(.rect)
                             .accessibilityAddTraits(choice == ratio ? .isSelected : [])
                             .id(choice)
@@ -601,8 +746,8 @@ struct EditView: View {
             use(ratio)
         } label: {
             RoundedRectangle(cornerRadius: 3)
-                .fill(.white.opacity(ratio.turns ? 0.45 : 0))
-                .strokeBorder(.white.opacity(ratio.turns ? 0.8 : 0.3), lineWidth: 1.5)
+                .fill(.primary.opacity(ratio.turns ? 0.45 : 0))
+                .strokeBorder(.primary.opacity(ratio.turns ? 0.8 : 0.3), lineWidth: 1.5)
                 .frame(width: sideways ? 28 : 20, height: sideways ? 20 : 28)
                 .overlay { if on { Image(systemName: "checkmark").font(.caption2.bold()) } }
                 .frame(width: 36, height: 36)
@@ -680,13 +825,19 @@ struct EditView: View {
                         ForEach(Adjustment.allCases, id: \.self) { adjustmentButton($0) }
                     }
                     .scrollTargetLayout()
+                    .padding(.vertical, 3)
                 }
                 .scrollIndicators(.hidden)
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $adjusting, anchor: .center)
                 .contentMargins(.horizontal, (proxy.size.width - 52) / 2, for: .scrollContent)
+                .mask {
+                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.16),
+                                           .init(color: .black, location: 0.84), .init(color: .clear, location: 1)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
             }
-            .frame(height: 56)
+            .frame(height: 58)
             .sensoryFeedback(.selection, trigger: adjusting)
 
             RulerDial(value: Binding(get: { kind.map { recipe[$0] } ?? recipe.auto ?? 0 },
@@ -704,10 +855,10 @@ struct EditView: View {
         } label: {
             Image(systemName: "wand.and.stars")
                 .font(.title2)
-                .foregroundStyle(on ? .black : .white)
+                .foregroundStyle(on ? Color(.systemBackground) : .primary)
                 .frame(width: 52, height: 52)
-                .background(.white.opacity(on ? 0.65 : adjusting == "auto" ? 0.18 : 0), in: .circle)
-                .overlay { Circle().stroke(.white.opacity(on ? 0 : 0.3), lineWidth: 1.5) }
+                .background(.primary.opacity(on ? 0.65 : adjusting == "auto" ? 0.18 : 0), in: .circle)
+                .overlay { Circle().stroke(.primary.opacity(on ? 0 : 0.3), lineWidth: 1.5) }
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
@@ -720,7 +871,7 @@ struct EditView: View {
     private func adjustmentButton(_ kind: Adjustment) -> some View {
         let selected = adjusting == kind.rawValue
         let value = recipe[kind]
-        let color: Color = value > 0 ? .yellow : .white
+        let color: Color = value > 0 ? .yellow : .primary
         return Button {
             withAnimation { adjusting = kind.rawValue }
         } label: {
@@ -733,7 +884,7 @@ struct EditView: View {
             }
             .frame(width: 52, height: 52)
             .overlay {
-                Circle().stroke(.white.opacity(0.3), lineWidth: 1.5)
+                Circle().stroke(.primary.opacity(0.3), lineWidth: 1.5)
                 // How far the dial is turned, clockwise from the top, backwards below zero.
                 Circle()
                     .trim(from: 0, to: abs(value) / 100)
@@ -847,10 +998,10 @@ struct EditView: View {
                 .overlay {
                     if on && fading {
                         Color.black.opacity(0.45).clipShape(.rect(cornerRadius: 8))
-                        Text("\(Int(recipe.amount ?? 100))").font(.caption.monospacedDigit())
+                        Text("\(Int(recipe.amount ?? 100))").font(.caption.monospacedDigit()).foregroundStyle(.white)
                     }
                 }
-                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white, lineWidth: on ? 2.5 : 0) }
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary, lineWidth: on ? 2.5 : 0) }
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -866,8 +1017,8 @@ private struct Pill: ViewModifier {
         content
             .labelStyle(.iconOnly)
             .font(.title3)
-            .tint(.white)
-            .foregroundStyle(.white)
+            .tint(.primary)
+            .foregroundStyle(.primary)
             .padding(.horizontal, 16)
             .frame(height: 44)
             .glassEffect()
@@ -890,8 +1041,8 @@ private struct CropFrame: View {
                 grid.move(to: CGPoint(x: frame.minX, y: frame.minY + frame.height * part))
                 grid.addLine(to: CGPoint(x: frame.maxX, y: frame.minY + frame.height * part))
             }
-            context.stroke(grid, with: .color(.white.opacity(0.45)), lineWidth: 0.5)
-            context.stroke(Path(frame), with: .color(.white.opacity(0.8)), lineWidth: 1)
+            context.stroke(grid, with: .color(.primary.opacity(0.45)), lineWidth: 0.5)
+            context.stroke(Path(frame), with: .color(.primary.opacity(0.8)), lineWidth: 1)
 
             var grips = Path()
             let length = 20.0, outer = frame.insetBy(dx: -1.5, dy: -1.5)
@@ -908,7 +1059,7 @@ private struct CropFrame: View {
                 grips.move(to: CGPoint(x: frame.midX - length / 2, y: y))
                 grips.addLine(to: CGPoint(x: frame.midX + length / 2, y: y))
             }
-            context.stroke(grips, with: .color(.white), lineWidth: 3)
+            context.stroke(grips, with: .color(.primary), lineWidth: 3)
         }
     }
 }
@@ -936,12 +1087,12 @@ private struct RulerDial: View {
                 let fade = 1 - abs(x - middle) / middle
                 context.fill(Path(CGRect(x: x - 0.75, y: major || passed ? 8 : 12, width: passed ? 1.5 : 1,
                                          height: major || passed ? 18 : 14)),
-                             with: .color(.white.opacity((major || passed ? 1 : 0.55) * fade)))
+                             with: .color(.primary.opacity((major || passed ? 1 : 0.55) * fade)))
             }
             let zero = middle - value * spacing
             if abs(value) * spacing > 8 && zero > 0 && zero < size.width {
                 context.fill(Path(ellipseIn: CGRect(x: zero - 2, y: 0, width: 4, height: 4)),
-                             with: .color(.white.opacity(0.5)))
+                             with: .color(.primary.opacity(0.5)))
             }
             context.fill(Path(CGRect(x: middle - 1, y: 2, width: 2, height: 28)), with: .color(.yellow))
         }

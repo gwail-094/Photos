@@ -27,10 +27,16 @@ struct EditRecipe: Codable, Equatable {
     var adjustments: [String: Double]?
     /// Set while Auto is on: how much stronger or weaker than usual, -100 to 100.
     var auto: Double?
+    /// What was drawn or typed on top.
+    var markup: MarkupLayer?
+    var redEye: Bool?
+    /// The image description from Markup, stored in the saved file.
+    var caption: String?
 
-    /// Immich can crop, turn and flip, but not straighten, change perspective, adjust or filter.
+    /// Immich can crop, turn and flip, but nothing else.
     var fitsImmich: Bool {
         straighten == 0 && vertical == 0 && horizontal == 0 && look == nil && adjustments == nil
+            && markup == nil && redEye == nil && caption == nil
     }
 
     /// An adjustment's value; zero ones aren't kept, so an untouched recipe stays equal to a new one.
@@ -59,8 +65,8 @@ struct EditRecipe: Codable, Equatable {
 
     // MARK: Drawing
 
-    /// The picture with everything but the crop applied, at the origin.
-    func straightened(_ source: CIImage) -> CIImage {
+    /// The picture with everything but the crop applied, at the origin. `marks` is the drawn markup.
+    func straightened(_ source: CIImage, marks: CIImage? = nil) -> CIImage {
         var image = source
         if mirrored { image = image.oriented(.upMirrored) }
         switch turns {
@@ -99,7 +105,10 @@ struct EditRecipe: Codable, Equatable {
             let cover = cos(abs(angle)) + sin(abs(angle)) * max(width / height, height / width)
             image = image.transformed(by: Self.about(frame, scale: cover, angle: -angle))
         }
-        return filtered(adjusted(image.cropped(to: frame)))
+        let toned = filtered(adjusted(image.cropped(to: frame)))
+        guard let marks, marks.extent.width > 0 else { return toned }
+        let fit = CGAffineTransform(scaleX: width / marks.extent.width, y: height / marks.extent.height)
+        return marks.transformed(by: fit).composited(over: toned).cropped(to: frame)
     }
 
     /// The picture with the look mixed in at the chosen strength.
@@ -115,8 +124,8 @@ struct EditRecipe: Codable, Equatable {
     }
 
     /// The finished picture.
-    func apply(to source: CIImage) -> CIImage {
-        let image = straightened(source)
+    func apply(to source: CIImage, marks: CIImage? = nil) -> CIImage {
+        let image = straightened(source, marks: marks)
         let width = image.extent.width, height = image.extent.height
         let part = CGRect(x: (crop.minX * width).rounded(), y: ((1 - crop.maxY) * height).rounded(),
                           width: (crop.width * width).rounded(), height: (crop.height * height).rounded())
@@ -188,7 +197,7 @@ struct EditRecipe: Codable, Equatable {
     init() {}
 
     /// Where a point of the uploaded picture ends up after flipping and turning.
-    private func turned(_ point: CGPoint) -> CGPoint {
+    func turned(_ point: CGPoint) -> CGPoint {
         let x = mirrored ? 1 - point.x : point.x, y = point.y
         return switch turns {
         case 1: CGPoint(x: y, y: 1 - x)
@@ -198,7 +207,7 @@ struct EditRecipe: Codable, Equatable {
         }
     }
 
-    private func unturned(_ point: CGPoint) -> CGPoint {
+    func unturned(_ point: CGPoint) -> CGPoint {
         let u = point.x, v = point.y
         let before = switch turns {
         case 1: CGPoint(x: 1 - v, y: u)
