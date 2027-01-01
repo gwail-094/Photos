@@ -6,10 +6,10 @@ enum LibraryScale: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
-/// What the library tells the tab bar about itself.
+/// What the library and the bars around it share.
 @MainActor @Observable
 final class LibraryBarState {
-    /// Scrolled back into older photos, so Years, Months and All are showing.
+    /// Has scrolled back into older photos, which brings up Years, Months and All.
     var folded = false
     var scale = LibraryScale.all
     var selecting = false
@@ -17,17 +17,14 @@ final class LibraryBarState {
     var bottomRequests = 0
 }
 
-/// The tab bar's accessory. The system puts it between the folded tabs and Search.
-struct ScaleAccessory: View {
+/// Floats above the tab bar. It stays while scrolling either way.
+struct ScaleBar: View {
     @Bindable var state: LibraryBarState
-    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
 
     var body: some View {
         ScalePicker(scale: $state.scale)
-            // Tapping the folded button opens the tabs again, and this goes away with it.
-            .onChange(of: placement) { old, new in
-                if old == .inline && new == .expanded && state.scale == .all { state.folded = false }
-            }
+            .frame(width: 270, height: 46)
+            .glassEffect(.regular.interactive(), in: .capsule)
     }
 }
 

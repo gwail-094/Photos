@@ -447,7 +447,7 @@ struct CollectionsView: View {
                             withAnimation { storedPinned = Pins.toggled(key, in: storedPinned) }
                         }
                     } preview: {
-                        pinPreview(key, items: items)
+                        pinPreview(key, items: items).environment(\.lifted, true)
                     }
                 }
             }

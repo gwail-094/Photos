@@ -5,8 +5,10 @@ struct CollectionTile<Picture: View>: View {
     let title: String
     let side: CGFloat
     @ViewBuilder var picture: Picture
+    @Environment(\.lifted) private var lifted
 
     var body: some View {
+        let corner: CGFloat = lifted ? 0 : side > 150 ? 22 : 16
         Color(.secondarySystemBackground)
             .frame(width: side, height: side)
             .overlay { picture.frame(width: side, height: side).allowsHitTesting(false) }
@@ -23,12 +25,18 @@ struct CollectionTile<Picture: View>: View {
                     .lineLimit(2)
                     .padding(side > 200 ? 16 : 10)
             }
-            .clipShape(.rect(cornerRadius: side > 150 ? 22 : 16))
+            .clipShape(.rect(cornerRadius: corner))
             .contentShape(.rect)
-            .contentShape(.contextMenuPreview, .rect(cornerRadius: side > 150 ? 22 : 16))
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: corner))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
     }
+}
+
+extension EnvironmentValues {
+    /// The card held up by a long press. The system rounds it, and a second rounding underneath
+    /// would show white in the corners.
+    @Entry var lifted = false
 }
 
 struct AlbumTile: View {

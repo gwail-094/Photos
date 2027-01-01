@@ -522,14 +522,33 @@ struct FullMap: View {
     let title: String
     @Environment(\.dismiss) private var dismiss
     @AppStorage("satelliteMap") private var satellite = false
+    /// Counts the map's movements.
+    @State private var moves = 0
 
     var body: some View {
         NavigationStack {
-            Map(initialPosition: .region(MKCoordinateRegion(center: place, latitudinalMeters: 1500,
-                                                            longitudinalMeters: 1500))) {
-                Marker(title, coordinate: place).tint(.blue)
+            MapReader { map in
+                Map(initialPosition: .region(MKCoordinateRegion(center: place, latitudinalMeters: 1500,
+                                                                longitudinalMeters: 1500)))
+                    .mapStyle(satellite ? .hybrid(elevation: .realistic) : .standard)
+                    .mapControls {
+                        MapCompass()
+                        MapScaleView()
+                    }
+                    .onMapCameraChange(frequency: .continuous) { moves += 1 }
+                    // Our own pin: the system's doesn't draw on this map.
+                    .overlay {
+                        GeometryReader { area in
+                            let origin = area.frame(in: .global).origin
+                            // Read, so that the pin is placed again whenever the map moves.
+                            if moves > 0, let point = map.convert(place, to: .global) {
+                                PlacePin()
+                                    .position(x: point.x - origin.x, y: point.y - origin.y - 21)
+                            }
+                        }
+                        .allowsHitTesting(false)
+                    }
             }
-            .mapStyle(satellite ? .hybrid(elevation: .realistic) : .standard)
             .safeAreaInset(edge: .bottom) {
                 Picker("Map style", selection: $satellite) {
                     Text("Map").tag(false)
@@ -540,10 +559,6 @@ struct FullMap: View {
                 .glassEffect()
                 .padding(.horizontal, 60)
                 .padding(.bottom, 8)
-            }
-            .mapControls {
-                MapCompass()
-                MapScaleView()
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

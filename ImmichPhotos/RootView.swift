@@ -38,9 +38,6 @@ struct RootView: View {
         }
         // Scrolling back into older photos folds the tabs, as in Photos.
         .tabBarMinimizeBehavior(tab == .library ? .onScrollUp : .never)
-        .tabViewBottomAccessory(isEnabled: tab == .library && bar.folded && !bar.selecting) {
-            ScaleAccessory(state: bar)
-        }
         // Choosing Search goes straight to typing, as in Photos.
         .tabViewSearchActivation(.searchTabSelection)
         .onChange(of: store.reveal) { _, id in if id != nil { tab = .library } }

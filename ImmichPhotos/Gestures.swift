@@ -40,6 +40,18 @@ struct SwipeBack: UIViewControllerRepresentable {
     }
 }
 
+private struct Room: Shape {
+    var spare: CGFloat
+    var animatableData: CGFloat {
+        get { spare }
+        set { spare = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        Path(rect.insetBy(dx: -spare, dy: -spare))
+    }
+}
+
 /// Folds its content away, changing height instead of just fading.
 struct Collapsible<Content: View>: View {
     let closed: Bool
@@ -52,7 +64,8 @@ struct Collapsible<Content: View>: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             .opacity(closed ? 0 : 1)
             .frame(height: closed ? 0 : height, alignment: .top)
-            .clipped()
+            // Open, there is room around it for a held card to grow into.
+            .clipShape(Room(spare: closed ? 0 : 60))
             .allowsHitTesting(!closed)
             .accessibilityHidden(closed)
     }

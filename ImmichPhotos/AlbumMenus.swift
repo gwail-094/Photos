@@ -35,6 +35,7 @@ struct AlbumMenu: ViewModifier {
             } preview: {
                 AlbumTile(card: card, item: cover, client: store.client, side: 280)
                     .background { TapOpens(action: open) }
+                    .environment(\.lifted, true)
             }
             .confirmationDialog("Delete “\(card.collection.name)” from Immich? The photos stay in your library.",
                                 isPresented: $deleting, titleVisibility: .visible) {

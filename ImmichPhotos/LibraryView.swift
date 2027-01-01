@@ -182,10 +182,9 @@ struct LibraryView: View {
                 }
                 scrolled = edge.offset
                 atEnd = edge.atEnd
-                // Older photos bring up Years and Months, and heading back to the newest puts them away.
+                // Older photos bring up Years and Months. Pressing Library again puts them away.
                 if let bar, scrolling, abs(edge.offset - old.offset) > 1, edge.below > 60 {
-                    let older = edge.offset < old.offset
-                    if bar.folded != older { bar.folded = older }
+                    if edge.offset < old.offset && !bar.folded { bar.folded = true }
                 }
             }
             .onScrollGeometryChange(for: CGFloat.self) {
@@ -281,6 +280,16 @@ struct LibraryView: View {
                            gridDate: { atEnd ? nil : topDate },
                            reveal: reveal)
             }
+        }
+        .overlay(alignment: .bottom) {
+            ZStack {
+                if let bar, bar.folded && !selecting {
+                    ScaleBar(state: bar)
+                        .padding(.bottom, 8)
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
+            }
+            .animation(.snappy(duration: 0.25), value: bar?.folded)
         }
         .safeAreaBar(edge: .bottom) {
             if selecting && selectionBarShown {

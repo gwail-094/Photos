@@ -41,6 +41,8 @@ struct PersonCard: View {
 
     static let shape: CGFloat = 1.35
 
+    @Environment(\.lifted) private var lifted
+
     var body: some View {
         Color(.secondarySystemBackground)
             .frame(width: width, height: width * Self.shape)
@@ -65,9 +67,9 @@ struct PersonCard: View {
                     Image(systemName: "heart.fill").font(.footnote).foregroundStyle(.white).shadow(radius: 2).padding(8)
                 }
             }
-            .clipShape(.rect(cornerRadius: 16))
+            .clipShape(.rect(cornerRadius: lifted ? 0 : 16))
             .contentShape(.rect)
-            .contentShape(.contextMenuPreview, .rect(cornerRadius: 16))
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: lifted ? 0 : 16))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(person.name.isEmpty ? "Unnamed person" : person.name)
     }
@@ -115,6 +117,7 @@ struct PersonMenu: ViewModifier {
             } preview: {
                 PersonCard(person: person, client: store.client, width: 220)
                     .background { TapOpens(action: open) }
+                    .environment(\.lifted, true)
             }
             .alert("Name", isPresented: $naming) {
                 TextField("Name", text: $name)
