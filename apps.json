@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.19",
+          "buildVersion": "39",
+          "date": "2027-01-01",
+          "localizedDescription": "Create and delete Immich shared links, rate photos with stars, see how full the server is, and turn off loading original photos to save mobile data.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.19/ImmichPhotos.ipa",
+          "size": 8655693,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.18",
           "buildVersion": "37",
           "date": "2027-01-01",
@@ -180,11 +189,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.18",
+      "version": "0.19",
       "versionDate": "2027-01-01",
-      "versionDescription": "The app is now called iPhoto. Tapping your picture in Collections opens your account and settings. The full-screen map shows its pin, Years, Months and All stay while you scroll, and held cards no longer clip or show white corners.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.18/ImmichPhotos.ipa",
-      "size": 8615228
+      "versionDescription": "Create and delete Immich shared links, rate photos with stars, see how full the server is, and turn off loading original photos to save mobile data.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.19/ImmichPhotos.ipa",
+      "size": 8655693
     }
   ],
   "news": []
