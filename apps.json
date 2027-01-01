@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.23",
+          "buildVersion": "47",
+          "date": "2027-01-01",
+          "localizedDescription": "Recently Deleted has Select, with Delete and Recover for the selection or everything. The face circle now stays in the photo's corner while info opens and closes.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.23/ImmichPhotos.ipa",
+          "size": 8807566,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.22",
           "buildVersion": "45",
           "date": "2027-01-01",
@@ -216,11 +225,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.22",
+      "version": "0.23",
       "versionDate": "2027-01-01",
-      "versionDescription": "Faces in a photo's info with name and picture editing, Unfavorite in Favorites, the video bar stays in front, and a fix for Siri asking over and over.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.22/ImmichPhotos.ipa",
-      "size": 8794256
+      "versionDescription": "Recently Deleted has Select, with Delete and Recover for the selection or everything. The face circle now stays in the photo's corner while info opens and closes.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.23/ImmichPhotos.ipa",
+      "size": 8807566
     }
   ],
   "news": []
