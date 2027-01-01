@@ -21,11 +21,7 @@ struct RootView: View {
                 }
             }
             Tab("Collections", systemImage: "rectangle.stack.fill") {
-                NavigationStack {
-                    ContentUnavailableView("Collections", systemImage: "rectangle.stack",
-                                           description: Text("Albums are coming next."))
-                        .navigationTitle("Collections")
-                }
+                CollectionsView(store: store, client: client)
             }
             Tab("Search", systemImage: "magnifyingglass", role: .search) {
                 SearchView(store: store, client: client, text: $search, submitted: submitted)

@@ -60,9 +60,11 @@ struct ImmichEdit: Decodable {
 struct ImmichAlbum: Decodable, Identifiable {
     let id: String
     let albumName: String
+    var albumThumbnailAssetId: String? = nil
+    var shared: Bool? = nil
 }
 
-struct ImmichPerson: Decodable {
+struct ImmichPerson: Decodable, Identifiable {
     let id: String
     let name: String
 }
@@ -146,6 +148,38 @@ struct ImmichClient {
         post.setValue("application/json", forHTTPHeaderField: "Content-Type")
         post.httpBody = try JSONSerialization.data(withJSONObject: body)
         return try JSONDecoder().decode(Response.self, from: await data(for: post)).assets.items.map(\.id)
+    }
+
+    /// A person's face.
+    func face(of person: String) async throws -> Data {
+        try await data(for: request("people/\(person)/thumbnail"))
+    }
+
+    /// The signed-in account's picture, if it has one.
+    func profilePicture() async throws -> Data {
+        struct User: Decodable { let id: String }
+        let user = try JSONDecoder().decode(User.self, from: await data(for: request("users/me")))
+        return try await data(for: request("users/\(user.id)/profile-image"))
+    }
+
+    /// Everything Immich keeps out of the timeline: "trash" or "archive".
+    func putAway(trashed: Bool) async throws -> [ImmichAsset] {
+        struct Response: Decodable {
+            struct Assets: Decodable { let items: [ImmichAsset] }
+            let assets: Assets
+        }
+        var body: [String: Any] = ["size": 1000, "withExif": true]
+        if trashed {
+            body["withDeleted"] = true
+            body["trashedAfter"] = "1970-01-01T00:00:00.000Z"
+        } else {
+            body["visibility"] = "archive"
+        }
+        var post = request("search/metadata")
+        post.httpMethod = "POST"
+        post.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        post.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return try JSONDecoder().decode(Response.self, from: await data(for: post)).assets.items
     }
 
     func people() async throws -> [ImmichPerson] {

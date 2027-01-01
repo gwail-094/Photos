@@ -4,8 +4,11 @@ import SwiftUI
 struct GridZoom {
     /// Columns across right now, anywhere between the real levels.
     var columns: CGFloat
-    /// Where the anchor point of the anchor photo is on screen.
-    var finger: CGPoint
+    /// How far down the screen the anchor point of the anchor photo is.
+    var finger: CGFloat
+    /// The line the grid grows from, from its left edge. It stays where the pinch started,
+    /// so that fingers drifting sideways don't drag the grid with them.
+    let pivot: CGFloat
     let from: Int
     let anchor: Int
     /// The anchor point within that photo, from 0 to 1.
@@ -36,7 +39,8 @@ struct GridLevel {
 /// faded into one another.
 struct ZoomStage: View, Animatable {
     var columns: CGFloat
-    var finger: CGPoint
+    var finger: CGFloat
+    let pivot: CGFloat
     let anchor: Int
     let unit: CGPoint
     let items: [LibraryItem]
@@ -48,12 +52,9 @@ struct ZoomStage: View, Animatable {
     /// Changes when more pictures have arrived.
     let loaded: Int
 
-    var animatableData: AnimatablePair<CGFloat, CGPoint.AnimatableData> {
-        get { AnimatablePair(columns, finger.animatableData) }
-        set {
-            columns = newValue.first
-            finger.animatableData = newValue.second
-        }
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(columns, finger) }
+        set { (columns, finger) = (newValue.first, newValue.second) }
     }
 
     var body: some View {
@@ -84,10 +85,9 @@ struct ZoomStage: View, Animatable {
         context.opacity = opacity
         let scale = CGFloat(level.columns) / columns
         let point = level.point(of: anchor, unit: unit)
-        // The sides stay joined to the screen's, so that a settled level lines up exactly.
-        let slack = level.width - level.width * scale
-        let x = min(max(finger.x - left - point.x * scale, min(0, slack)), max(0, slack)) + left - origin.x
-        let y = finger.y - point.y * scale - origin.y
+        // At a settled level the scale is 1, which puts the sides back on the screen's.
+        let x = pivot * (1 - scale) + left - origin.x
+        let y = finger - point.y * scale - origin.y
         let pitch = level.pitch * scale
         guard pitch > 0, level.count > 0 else { return }
         let first = max(Int((-y / pitch).rounded(.down)), 0)

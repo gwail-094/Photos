@@ -312,7 +312,7 @@ struct ResultFilters: CustomStringConvertible {
 }
 
 /// The large title with the menu and Select, or with Select All while selecting.
-private struct ResultsTitle: View {
+struct ResultsTitle: View {
     let title: String
     let store: LibraryStore
     @Binding var filters: ResultFilters

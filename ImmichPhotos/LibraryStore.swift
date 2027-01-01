@@ -15,6 +15,7 @@ struct LibraryItem: Identifiable {
     let isFavorite: Bool
     let isEdited: Bool
     let isScreenshot: Bool
+    var isScreenRecording = false
     /// Width divided by height.
     let aspect: CGFloat
     /// The Immich copy of a photo that is also on this iPhone.
@@ -402,6 +403,7 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                 isVideo: asset.mediaType == .video, seconds: Int(asset.duration),
                 isFavorite: asset.isFavorite, isEdited: asset.hasAdjustments,
                 isScreenshot: asset.mediaSubtypes.contains(.photoScreenshot),
+                isScreenRecording: asset.mediaSubtypes.contains(.videoScreenRecording),
                 aspect: CGFloat(max(asset.pixelWidth, 1)) / CGFloat(max(asset.pixelHeight, 1)), twin: twin,
                 city: twin == nil ? nil : cities[twin!]))
         }
@@ -416,10 +418,16 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                 isFavorite: asset.isFavorite ?? false, isEdited: asset.isEdited ?? false,
                 // Immich has no screenshot flag, so go by the file.
                 isScreenshot: name.contains("screenshot") || (name.hasSuffix(".png") && !camera),
+                isScreenRecording: asset.type == "VIDEO" && (name.hasPrefix("screenrecording") || name.hasPrefix("screen recording") || name.hasPrefix("rpreplay")),
                 aspect: CGFloat(max(asset.width ?? 1, 1)) / CGFloat(max(asset.height ?? 1, 1)),
                 fileName: asset.originalFileName, city: asset.exifInfo?.city))
         }
         return result.sorted { $0.date < $1.date }
+    }
+
+    /// Photos Immich holds outside the timeline, shaped like the rest.
+    func putAway(trashed: Bool) async throws -> [LibraryItem] {
+        await Self.merged(device: [], server: try await client.putAway(trashed: trashed))
     }
 
     private nonisolated static func stem(_ name: String) -> String {

@@ -151,7 +151,7 @@ struct LibraryView: View {
             .gesture(Pinch(began: beginZoom, changed: pinched, ended: endZoom))
             .overlay {
                 if let zooming {
-                    ZoomStage(columns: zooming.columns, finger: zooming.finger, anchor: zooming.anchor,
+                    ZoomStage(columns: zooming.columns, finger: zooming.finger, pivot: zooming.pivot, anchor: zooming.anchor,
                               unit: zooming.unit, items: shown, levels: steps.map(level), left: gridFrame.minX,
                               fit: aspectGrid, symbol: store.syncSymbol(for:), loaded: pinchLoaded)
                 }
@@ -246,7 +246,8 @@ struct LibraryView: View {
                            y: min(max((point.y - gridFrame.minY - corner.y) / now.side, 0), 1))
         let held = now.point(of: index, unit: unit)
         zooming = GridZoom(columns: CGFloat(columnCount),
-                           finger: CGPoint(x: gridFrame.minX + held.x, y: gridFrame.minY + held.y),
+                           finger: gridFrame.minY + held.y,
+                           pivot: min(max(point.x - gridFrame.minX, 0), gridFrame.width),
                            from: columnCount, anchor: index, unit: unit)
         loadPictures(around: index)
     }
@@ -259,7 +260,7 @@ struct LibraryView: View {
         if columns < fewest { columns = max(fewest - (fewest - columns) * 0.3, 0.75) }
         if columns > most { columns = min(most + (columns - most) * 0.2, most + 1) }
         zoom.columns = columns
-        zoom.finger = point
+        zoom.finger = point.y
         zooming = zoom
     }
 
@@ -289,10 +290,10 @@ struct LibraryView: View {
         let held = final.point(of: zoom.anchor, unit: zoom.unit)
         // Content can't be scrolled past either end.
         let restingTop = gridFrame.minY + scrolled
-        let offset = min(max(restingTop - (zoom.finger.y - held.y), 0), max(final.height - visibleHeight, 0))
+        let offset = min(max(restingTop - (zoom.finger - held.y), 0), max(final.height - visibleHeight, 0))
         withAnimation(.snappy(duration: 0.28, extraBounce: 0)) {
             zooming?.columns = CGFloat(target)
-            zooming?.finger = CGPoint(x: gridFrame.minX + held.x, y: restingTop - offset + held.y)
+            zooming?.finger = restingTop - offset + held.y
         } completion: {
             touched = true
             if let results { results.setColumns(target) } else { libraryColumns = target }
