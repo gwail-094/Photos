@@ -68,7 +68,8 @@ struct PhotoViewer: View {
                 if showInfo, let item {
                     InfoPanel(item: item, client: client, version: infoVersion, closing: infoClosing,
                               resting: restingFrame(aspect: item.aspect), motion: motion, held: raising,
-                              corner: corner(for: item.aspect)) {
+                              corner: corner(for: item.aspect),
+                              player: item.isVideo ? playback.player : nil) {
                         dating = item
                     } adjustLocation: {
                         locating = item

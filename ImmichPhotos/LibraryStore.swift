@@ -222,6 +222,31 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         await merge()
     }
 
+    /// A photo the Library tab has been asked to scroll to.
+    var reveal: String?
+
+    /// Photos kept out of Featured Photos.
+    private(set) var notFeatured = Set(UserDefaults.standard.stringArray(forKey: "notFeatured") ?? [])
+
+    func stopFeaturing(_ ids: [String]) {
+        notFeatured.formUnion(ids)
+        UserDefaults.standard.set(Array(notFeatured), forKey: "notFeatured")
+    }
+
+    /// Keeps every photo of the people in this one out of Featured Photos.
+    func stopFeaturingPeople(in item: LibraryItem) async throws {
+        guard let id = item.immichID else { return }
+        let people = try await client.persons(in: id)
+        guard !people.isEmpty else {
+            throw ImmichError(errorDescription: "Immich hasn't recognised a person in this photo.")
+        }
+        var ids = [id]
+        for person in people {
+            ids += try await client.search("metadata", ["personIds": [person], "size": 1000])
+        }
+        stopFeaturing(ids)
+    }
+
     /// Counts the edits of a photo, so that its page is made anew.
     private(set) var revisions: [String: Int] = [:]
 

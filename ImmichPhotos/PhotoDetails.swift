@@ -1,3 +1,4 @@
+import AVFoundation
 import ImageIO
 import MapKit
 import Photos
@@ -159,6 +160,8 @@ struct InfoPanel: View {
     let held: Bool
     /// How round the photo is where it starts.
     let corner: CGFloat
+    /// The video that is playing, which goes on playing here.
+    let player: AVPlayer?
     let adjustDate: () -> Void
     let adjustLocation: () -> Void
     let close: () -> Void
@@ -179,13 +182,14 @@ struct InfoPanel: View {
     @State private var loaded = false
     @State private var choosingKeywords = false
     @State private var showingMap = false
+    @AppStorage("satelliteMap") private var satellite = false
     @FocusState private var writing: Bool
     @State private var scroll = ScrollPosition()
 
     static let sliding = Animation.spring(duration: 0.38, bounce: 0)
 
     init(item: LibraryItem, client: ImmichClient, version: Int, closing: Bool, resting: CGRect,
-         motion: InfoMotion, held: Bool, corner: CGFloat,
+         motion: InfoMotion, held: Bool, corner: CGFloat, player: AVPlayer?,
          adjustDate: @escaping () -> Void, adjustLocation: @escaping () -> Void, close: @escaping () -> Void,
          failed: @escaping (String) -> Void, typing: @escaping (Bool) -> Void, leaving: @escaping () -> Void) {
         self.item = item
@@ -196,6 +200,7 @@ struct InfoPanel: View {
         self.motion = motion
         self.held = held
         self.corner = corner
+        self.player = player
         self.adjustDate = adjustDate
         self.adjustLocation = adjustLocation
         self.close = close
@@ -219,6 +224,7 @@ struct InfoPanel: View {
                         .frame(width: proxy.size.width, height: shown)
                         .overlay(alignment: .top) {
                             picture
+                                .overlay { if let player { PlayerSurface(player: player) } }
                                 .frame(width: width, height: height)
                                 .clipShape(.rect(cornerRadius: corner * (1 - way)))
                                 .contentShape(.rect)
@@ -400,6 +406,7 @@ struct InfoPanel: View {
                                     interactionModes: []) {
                                     Marker("", coordinate: place).tint(.blue)
                                 }
+                                .mapStyle(satellite ? .hybrid(elevation: .realistic) : .standard)
                                 .id("\(place.latitude) \(place.longitude)")
                             }
                         }
@@ -410,6 +417,17 @@ struct InfoPanel: View {
                                 .onTapGesture { showingMap = true }
                                 .accessibilityLabel("Show Map")
                                 .accessibilityAddTraits(.isButton)
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            Button { satellite.toggle() } label: {
+                                Image(systemName: satellite ? "map.fill" : "globe.europe.africa.fill")
+                                    .frame(width: 36, height: 36)
+                                    .contentShape(.circle)
+                            }
+                            .buttonStyle(.plain)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .padding(8)
+                            .accessibilityLabel(satellite ? "Show Standard Map" : "Show Satellite Map")
                         }
                     Button("Adjust", action: adjustLocation)
                 }
@@ -469,12 +487,25 @@ struct FullMap: View {
     let place: CLLocationCoordinate2D
     let title: String
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("satelliteMap") private var satellite = false
 
     var body: some View {
         NavigationStack {
             Map(initialPosition: .region(MKCoordinateRegion(center: place, latitudinalMeters: 1500,
                                                             longitudinalMeters: 1500))) {
                 Marker(title, coordinate: place).tint(.blue)
+            }
+            .mapStyle(satellite ? .hybrid(elevation: .realistic) : .standard)
+            .safeAreaInset(edge: .bottom) {
+                Picker("Map style", selection: $satellite) {
+                    Text("Map").tag(false)
+                    Text("Satellite").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(6)
+                .glassEffect()
+                .padding(.horizontal, 60)
+                .padding(.bottom, 8)
             }
             .mapControls {
                 MapCompass()

@@ -40,6 +40,9 @@ struct AlbumTile: View {
         CollectionTile(title: card.collection.name, side: side) {
             if let item {
                 Thumbnail(item: item, client: client, pixels: 700)
+            } else if !card.collection.onDevice, let cover = card.cover {
+                // The cover isn't among the loaded photos, as in someone else's shared album.
+                ServerCover(id: cover, client: client)
             } else {
                 Image(systemName: "photo.on.rectangle").font(.title).foregroundStyle(.tertiary)
             }
@@ -135,7 +138,12 @@ struct CollectionPage: View {
         case .screenRecordings: return all.filter(\.isScreenRecording)
         case .recentlyViewed: return store.recentlyViewed
         case .recentlyEdited: return store.recentlyEdited
-        case .featured: return all.filter { $0.isFavorite && !$0.isVideo && !$0.isScreenshot }
+        case .featured:
+            let left = store.notFeatured
+            return all.filter {
+                $0.isFavorite && !$0.isVideo && !$0.isScreenshot
+                    && !left.contains($0.id) && $0.immichID.map(left.contains) != true
+            }
         case .trip(let city): return all.filter { $0.city == city }
         default: return []
         }
@@ -196,6 +204,7 @@ struct CollectionPage: View {
             }
         }
         .toolbarVisibility(.hidden, for: .navigationBar)
+        .background(SwipeBack())
         .task {
             if case .group(let collection) = place {
                 members = await SearchModel.members(of: collection, store: store)
@@ -253,6 +262,7 @@ private struct CardGrid<Content: View>: View {
         .onGeometryChange(for: CGFloat.self) { ($0.size.width - 40) / 2 } action: { side = max($0, 1) }
         .safeAreaBar(edge: .top) { PageTitle(title: title, back: { dismiss() }) }
         .toolbarVisibility(.hidden, for: .navigationBar)
+        .background(SwipeBack())
     }
 }
 
@@ -271,6 +281,11 @@ struct AlbumGrid: View {
                               client: client, side: side)
                 }
                 .buttonStyle(.plain)
+                .modifier(AlbumMenu(store: store, card: album) {
+                    var fresh = data
+                    await fresh.load(store: store)
+                    data = fresh
+                })
             }
         }
     }

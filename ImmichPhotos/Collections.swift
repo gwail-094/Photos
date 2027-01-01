@@ -42,8 +42,11 @@ enum CollectionSection: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// What can be pinned besides albums. The raw values are what is stored.
 enum PinnedItem: String, CaseIterable, Identifiable {
     case favorites = "Favorites", saved = "Recently Saved", videos = "Videos", screenshots = "Screenshots"
+    case recordings = "Screen Recordings", viewed = "Recently Viewed", edited = "Recently Edited"
+    case hidden = "Hidden", deleted = "Recently Deleted"
     var id: String { rawValue }
 
     var place: CollectionPlace {
@@ -52,7 +55,43 @@ enum PinnedItem: String, CaseIterable, Identifiable {
         case .saved: .recentlySaved
         case .videos: .videos
         case .screenshots: .screenshots
+        case .recordings: .screenRecordings
+        case .viewed: .recentlyViewed
+        case .edited: .recentlyEdited
+        case .hidden: .hidden
+        case .deleted: .deleted
         }
+    }
+
+    var symbol: String {
+        switch self {
+        case .favorites: "heart.fill"
+        case .saved: "square.and.arrow.down"
+        case .videos: "video.fill"
+        case .screenshots: "camera.viewfinder"
+        case .recordings: "record.circle"
+        case .viewed: "eye.fill"
+        case .edited: "slider.horizontal.3"
+        case .hidden: "eye.slash.fill"
+        case .deleted: "trash.fill"
+        }
+    }
+
+    var locked: Bool { self == .hidden || self == .deleted }
+}
+
+/// The pinned list is kept as comma-separated keys: a PinnedItem, or "album:" and its id.
+enum Pins {
+    static let standard = "Favorites,Recently Saved,Videos"
+
+    static func list(_ stored: String) -> [String] { stored.split(separator: ",").map(String.init) }
+
+    static func key(album: SearchCollection) -> String { "album:\(album.key)" }
+
+    static func toggled(_ key: String, in stored: String) -> String {
+        var keys = list(stored)
+        if let at = keys.firstIndex(of: key) { keys.remove(at: at) } else { keys.append(key) }
+        return keys.joined(separator: ",")
     }
 }
 
@@ -65,6 +104,7 @@ struct CollectionsData {
         var id: String { collection.id }
     }
     var albums: [Card] = []
+    var albumsProblem: String?
     var people: [ImmichPerson] = []
     var peopleProblem = false
     var avatar: UIImage?
@@ -72,16 +112,21 @@ struct CollectionsData {
     @MainActor mutating func load(store: LibraryStore) async {
         let client = store.client
         var cards: [Card] = []
+        do {
+            for album in try await client.albums() {
+                cards.append(Card(collection: SearchCollection(kind: .album, name: album.albumName, key: album.id),
+                                  cover: album.albumThumbnailAssetId, shared: album.shared == true))
+            }
+            albumsProblem = nil
+        } catch {
+            albumsProblem = error.localizedDescription
+        }
         let device = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
         device.enumerateObjects { album, _, _ in
-            let last = PHAsset.fetchAssets(in: album, options: nil).lastObject
+            guard let last = PHAsset.fetchAssets(in: album, options: nil).lastObject else { return }
             cards.append(Card(collection: SearchCollection(
                 kind: .album, name: album.localizedTitle ?? "Album", key: album.localIdentifier, onDevice: true),
-                cover: last?.localIdentifier))
-        }
-        for album in (try? await client.albums()) ?? [] {
-            cards.append(Card(collection: SearchCollection(kind: .album, name: album.albumName, key: album.id),
-                              cover: album.albumThumbnailAssetId, shared: album.shared == true))
+                cover: last.localIdentifier))
         }
         albums = cards
         do {

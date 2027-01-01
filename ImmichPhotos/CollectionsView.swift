@@ -8,7 +8,7 @@ struct CollectionsView: View {
     @Environment(Session.self) private var session
     @AppStorage("collectionOrder") private var storedOrder = ""
     @AppStorage("collectionsCollapsed") private var storedCollapsed = ""
-    @AppStorage("collectionPinned") private var storedPinned = "Favorites,Recently Saved,Videos"
+    @AppStorage("collectionPinned") private var storedPinned = Pins.standard
     /// 0 is one large card at a time, 1 small tiles, 2 medium ones.
     @AppStorage("collectionSize") private var size = 0
 
@@ -18,15 +18,20 @@ struct CollectionsView: View {
     @State private var editingPins = false
     @State private var width: CGFloat = 400
     @State private var scrolled = false
+    // Set by the featured photos' long-press menu.
+    @State private var shared: SharedFile?
+    @State private var hiding: LibraryItem?
+    @State private var trashing: LibraryItem?
+    @State private var albumFor: LibraryItem?
+    @State private var albumName = ""
+    @State private var actionError: String?
 
     private var order: [CollectionSection] {
         let saved = storedOrder.split(separator: ",").compactMap { CollectionSection(rawValue: String($0)) }
         return saved + CollectionSection.allCases.filter { !saved.contains($0) }
     }
     private var collapsed: Set<String> { Set(storedCollapsed.split(separator: ",").map(String.init)) }
-    private var pinned: [PinnedItem] {
-        storedPinned.split(separator: ",").compactMap { PinnedItem(rawValue: String($0)) }
-    }
+    private var pinned: [String] { Pins.list(storedPinned) }
 
     /// The width of one square tile.
     private var tile: CGFloat { size == 2 ? (width - 40) / 2 : (width - 48) / 3.15 }
@@ -66,6 +71,45 @@ struct CollectionsView: View {
         // Again once the photos are in, as the covers come from among them.
         .task(id: store.isLoading) { await reload() }
         .sheet(isPresented: $editingPins) { pinEditor }
+        .sheet(item: $shared) { ShareSheet(url: $0.url) }
+        .confirmationDialog("This photo is only on Immich.", isPresented: present($hiding),
+                            titleVisibility: .visible, presenting: hiding) { item in
+            Button("Move to Immich Archive", role: .destructive) { act { try await store.hide(item) } }
+        }
+        .confirmationDialog("This photo will be moved to the Immich Trash.", isPresented: present($trashing),
+                            titleVisibility: .visible, presenting: trashing) { item in
+            Button("Delete Photo", role: .destructive) { act { try await store.delete(item) } }
+        }
+        .alert("New Album", isPresented: present($albumFor), presenting: albumFor) { item in
+            TextField("Name", text: $albumName)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") {
+                let name = albumName.trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty {
+                    act {
+                        try await store.createAlbum(named: name, with: item)
+                        await reload()
+                    }
+                }
+            }
+        }
+        .alert("Something went wrong", isPresented: present($actionError)) {
+        } message: {
+            Text(actionError ?? "")
+        }
+    }
+
+    private func present<T>(_ value: Binding<T?>) -> Binding<Bool> {
+        Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
+    }
+
+    private func act(_ action: @escaping () async throws -> Void) {
+        Task {
+            do { try await action() } catch {
+                // Tapping "Don't Allow" on the system sheet isn't a failure.
+                if (error as NSError).code != 3072 { actionError = error.localizedDescription }
+            }
+        }
     }
 
     private func reload() async {
@@ -93,9 +137,11 @@ struct CollectionsView: View {
                         Label("Medium", systemImage: "square.grid.2x2.fill").tag(2)
                     }
                     .pickerStyle(.palette)
-                    Button("Show All") { storedCollapsed = "" }
+                    Button("Show All") { withAnimation(Self.folding) { storedCollapsed = "" } }
                     Button("Collapse All") {
-                        storedCollapsed = CollectionSection.allCases.map(\.rawValue).joined(separator: ",")
+                        withAnimation(Self.folding) {
+                            storedCollapsed = CollectionSection.allCases.map(\.rawValue).joined(separator: ",")
+                        }
                     }
                     Divider()
                     Button("Reorder") { reordering = true }
@@ -135,13 +181,20 @@ struct CollectionsView: View {
 
     private var page: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 18) {
                 let items = store.items
                 ForEach(order) { section in
-                    VStack(alignment: .leading, spacing: 8) {
+                    let closed = collapsed.contains(section.rawValue)
+                    VStack(alignment: .leading, spacing: 0) {
                         title(of: section)
-                        if !collapsed.contains(section.rawValue) { content(of: section, items: items) }
-                        else { Divider().padding(.horizontal) }
+                        Collapsible(closed: closed) {
+                            content(of: section, items: items).padding(.top, 8)
+                        }
+                        Divider()
+                            .padding(.horizontal)
+                            .padding(.top, closed ? 8 : 0)
+                            .frame(height: closed ? nil : 0)
+                            .opacity(closed ? 1 : 0)
                     }
                 }
                 Button("Reorder") { reordering = true }
@@ -151,11 +204,15 @@ struct CollectionsView: View {
             }
             .padding(.top, 10)
             .padding(.bottom, 12)
+            // Stored values change outside withAnimation, so the fold is tied to the value itself.
+            .animation(Self.folding, value: storedCollapsed)
         }
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 8 } action: { _, now in
             withAnimation(.easeOut(duration: 0.2)) { scrolled = now }
         }
     }
+
+    private static let folding = Animation.snappy(duration: 0.35, extraBounce: 0)
 
     private var reorderList: some View {
         List {
@@ -192,8 +249,9 @@ struct CollectionsView: View {
             } label: {
                 HStack(spacing: 5) {
                     Text(section.rawValue).font(.title2.bold())
-                    if !closed && place(of: section) != nil {
+                    if place(of: section) != nil {
                         Image(systemName: "chevron.forward").font(.body.bold()).foregroundStyle(.secondary)
+                            .opacity(closed ? 0 : 1)
                     }
                 }
             }
@@ -210,10 +268,11 @@ struct CollectionsView: View {
             Button {
                 var now = collapsed
                 if now.remove(section.rawValue) == nil { now.insert(section.rawValue) }
-                withAnimation(.snappy) { storedCollapsed = now.sorted().joined(separator: ",") }
+                withAnimation(Self.folding) { storedCollapsed = now.sorted().joined(separator: ",") }
             } label: {
-                Image(systemName: closed ? "chevron.forward" : "chevron.down")
+                Image(systemName: "chevron.forward")
                     .font(.footnote.bold())
+                    .rotationEffect(.degrees(closed ? 0 : 90))
                     .frame(width: 28, height: 28)
                     .background(Color(.secondarySystemBackground), in: .circle)
             }
@@ -269,7 +328,8 @@ struct CollectionsView: View {
 
     @ViewBuilder private func albumRow(_ albums: [CollectionsData.Card], items: [LibraryItem]) -> some View {
         if albums.isEmpty {
-            empty("rectangle.stack", "No Albums", "Albums on this iPhone and in Immich appear here.")
+            empty("rectangle.stack", data.albumsProblem == nil ? "No Albums" : "Albums Unavailable",
+                  data.albumsProblem ?? "Albums you make in Immich appear here.")
         } else {
             let side = size == 0 ? width * 0.61 : tile
             row {
@@ -278,6 +338,7 @@ struct CollectionsView: View {
                         AlbumTile(card: album, item: cover(album, in: items), client: client, side: side)
                     }
                     .buttonStyle(.plain)
+                    .modifier(AlbumMenu(store: store, card: album, changed: reload))
                 }
             }
             .frame(height: side)
@@ -337,19 +398,28 @@ struct CollectionsView: View {
     }
 
     @ViewBuilder private func pinnedRow(_ items: [LibraryItem]) -> some View {
-        if pinned.isEmpty {
-            empty("pin", "Nothing Pinned", "Tap Edit to choose what to keep here.")
+        // Albums that have since been deleted drop out.
+        let keys = pinned.filter { key in
+            PinnedItem(rawValue: key) != nil || data.albums.contains { Pins.key(album: $0.collection) == key }
+        }
+        if keys.isEmpty {
+            empty("pin", "Nothing Pinned", "Tap Edit, or hold an album or a row, to keep it here.")
         } else {
             row {
-                ForEach(pinned) { pin in
-                    let matches = CollectionPage.items(for: pin.place, in: items, store: store)
-                    link(pin.place, pin.rawValue) {
-                        if pin == .saved {
-                            Collage(items: matches, client: client)
-                        } else if let last = matches.last {
-                            Thumbnail(item: last, client: client, pixels: 500)
-                        } else {
-                            Color(.secondarySystemBackground)
+                ForEach(keys, id: \.self) { key in
+                    Group {
+                        if let pin = PinnedItem(rawValue: key) {
+                            pinCard(pin, items: items)
+                        } else if let album = data.albums.first(where: { Pins.key(album: $0.collection) == key }) {
+                            NavigationLink(value: CollectionPlace.group(album.collection)) {
+                                AlbumTile(card: album, item: cover(album, in: items), client: client, side: tile)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .contextMenu {
+                        Button("Unpin", systemImage: "pin.slash", role: .destructive) {
+                            withAnimation { storedPinned = Pins.toggled(key, in: storedPinned) }
                         }
                     }
                 }
@@ -358,18 +428,34 @@ struct CollectionsView: View {
         }
     }
 
+    private func pinCard(_ pin: PinnedItem, items: [LibraryItem]) -> some View {
+        // Nothing of a locked collection shows on the page.
+        let matches = pin.locked ? [] : CollectionPage.items(for: pin.place, in: items, store: store)
+        return Button {
+            open(pin.place, locked: pin.locked)
+        } label: {
+            CollectionTile(title: pin.rawValue, side: tile) {
+                if pin == .saved && !matches.isEmpty {
+                    Collage(items: matches, client: client)
+                } else if let last = matches.last {
+                    Thumbnail(item: last, client: client, pixels: 500)
+                } else {
+                    Image(systemName: pin.symbol).font(.title2).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
     private var pinEditor: some View {
         NavigationStack {
-            List(PinnedItem.allCases) { pin in
-                Button {
-                    var now = pinned
-                    if let at = now.firstIndex(of: pin) { now.remove(at: at) } else { now.append(pin) }
-                    storedPinned = now.map(\.rawValue).joined(separator: ",")
-                } label: {
-                    HStack {
-                        Text(pin.rawValue).foregroundStyle(.primary)
-                        Spacer()
-                        if pinned.contains(pin) { Image(systemName: "checkmark") }
+            List {
+                Section {
+                    ForEach(PinnedItem.allCases) { pinRow($0.rawValue, $0.rawValue) }
+                }
+                if !data.albums.isEmpty {
+                    Section("Albums") {
+                        ForEach(data.albums) { pinRow($0.collection.name, Pins.key(album: $0.collection)) }
                     }
                 }
             }
@@ -377,7 +463,19 @@ struct CollectionsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { editingPins = false } }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+    }
+
+    private func pinRow(_ name: String, _ key: String) -> some View {
+        Button {
+            storedPinned = Pins.toggled(key, in: storedPinned)
+        } label: {
+            HStack {
+                Text(name).foregroundStyle(.primary)
+                Spacer()
+                if pinned.contains(key) { Image(systemName: "checkmark") }
+            }
+        }
     }
 
     /// The same day in earlier years.
@@ -437,9 +535,54 @@ struct CollectionsView: View {
                         CollectionTile(title: "", side: tile) { Thumbnail(item: item, client: client, pixels: 500) }
                     }
                     .buttonStyle(.plain)
+                    .contextMenu { featuredMenu(item) } preview: { ItemPreview(item: item, client: client, tallest: 230) }
                 }
             }
             .frame(height: tile)
+        }
+    }
+
+    @ViewBuilder private func featuredMenu(_ item: LibraryItem) -> some View {
+        Button("Copy", systemImage: "doc.on.doc") { act { try await store.copy(item) } }
+        Button("Share", systemImage: "square.and.arrow.up") {
+            act { shared = SharedFile(url: try await PhotoDetails.exportFile(of: item, client: client)) }
+        }
+        Button(item.isFavorite ? "Unfavorite" : "Favorite", systemImage: item.isFavorite ? "heart.slash" : "heart") {
+            act { try await store.toggleFavorite(item) }
+        }
+        Button("Hide", systemImage: "eye.slash") {
+            // iOS shows its own confirmation for iPhone photos.
+            if item.isOnDevice { act { try await store.hide(item) } } else { hiding = item }
+        }
+        Button("Show in Library", systemImage: "photo.on.rectangle") { store.reveal = item.id }
+        Divider()
+        Menu("Add to Album", systemImage: "rectangle.stack.badge.plus") {
+            ForEach(item.isOnDevice ? store.deviceAlbums : store.serverAlbums) { album in
+                Button(album.name) {
+                    let collection = SearchCollection(kind: .album, name: album.name, key: album.id,
+                                                      onDevice: item.isOnDevice)
+                    act {
+                        try await store.change(collection, adding: true, [item])
+                        await reload()
+                    }
+                }
+            }
+        }
+        Button("New Album", systemImage: "rectangle.stack") {
+            albumName = ""
+            albumFor = item
+        }
+        Divider()
+        Button("Delete", systemImage: "trash", role: .destructive) {
+            if item.isOnDevice { act { try await store.delete(item) } } else { trashing = item }
+        }
+        Button("Remove from Featured Photos", systemImage: "rectangle.badge.minus", role: .destructive) {
+            withAnimation { store.stopFeaturing([item.id, item.immichID].compactMap { $0 }) }
+        }
+        if item.immichID != nil {
+            Button("Don’t Feature This Person", systemImage: "person.crop.circle.badge.xmark", role: .destructive) {
+                act { try await store.stopFeaturingPeople(in: item) }
+            }
         }
     }
 
@@ -482,6 +625,14 @@ struct CollectionsView: View {
                                 .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                // The titles of these places are the pinned keys.
+                                let key = entry.place.title
+                                let isPinned = pinned.contains(key)
+                                Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
+                                    withAnimation { storedPinned = Pins.toggled(key, in: storedPinned) }
+                                }
+                            }
                         }
                     }
                 }

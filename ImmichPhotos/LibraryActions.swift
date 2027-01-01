@@ -77,6 +77,55 @@ extension LibraryStore {
         await loadAlbums()
     }
 
+    private func deviceAlbum(_ id: String) -> PHAssetCollection? {
+        PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
+    }
+
+    func rename(_ album: SearchCollection, to name: String) async throws {
+        if album.onDevice {
+            guard let collection = deviceAlbum(album.key) else { return }
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCollectionChangeRequest(for: collection)?.title = name
+            }
+        } else {
+            try await client.rename(album: album.key, to: name)
+        }
+        await loadAlbums()
+    }
+
+    /// The photos stay in the library.
+    func delete(_ album: SearchCollection) async throws {
+        if album.onDevice {
+            guard let collection = deviceAlbum(album.key) else { return }
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCollectionChangeRequest.deleteAssetCollections([collection] as NSArray)
+            }
+        } else {
+            try await client.delete(album: album.key)
+        }
+        await loadAlbums()
+    }
+
+    /// Adds or takes out several photos. An iPhone album takes iPhone photos, an Immich one Immich's.
+    func change(_ album: SearchCollection, adding: Bool, _ items: [LibraryItem]) async throws {
+        guard !items.isEmpty else { return }
+        if album.onDevice {
+            guard let collection = deviceAlbum(album.key) else { return }
+            let assets = items.compactMap { if case .device(let asset) = $0.source { asset } else { nil } }
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCollectionChangeRequest(for: collection)
+                if adding { request?.addAssets(assets as NSArray) } else { request?.removeAssets(assets as NSArray) }
+            }
+        } else {
+            let ids = items.compactMap(\.immichID)
+            if adding {
+                try await client.add(ids: ids, toAlbum: album.key)
+            } else {
+                try await client.remove(ids: ids, fromAlbum: album.key)
+            }
+        }
+    }
+
     func setDate(_ date: Date, of item: LibraryItem) async throws {
         switch item.source {
         case .device(let asset):

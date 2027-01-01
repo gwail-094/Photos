@@ -157,6 +157,20 @@ struct LibraryView: View {
                 }
             }
         }
+        .onChange(of: store.reveal, initial: true) { _, id in
+            guard results == nil, let id else { return }
+            // Any filter could be hiding it.
+            store.source = .all
+            store.categories = []
+            Task {
+                try? await Task.sleep(for: .milliseconds(350))
+                touched = true
+                position.scrollTo(id: id, anchor: .center)
+                try? await Task.sleep(for: .milliseconds(300))
+                position = ScrollPosition()
+                store.reveal = nil
+            }
+        }
         .onChange(of: layout) {
             touched = false
             position = ScrollPosition()
@@ -404,9 +418,7 @@ struct LibraryView: View {
                 .contextMenu {
                     menu(for: item)
                 } preview: {
-                    let width = min(360, 440 * item.aspect)
-                    Thumbnail(item: item, client: client, pixels: 1200, aspect: item.aspect)
-                        .frame(width: width, height: width / item.aspect)
+                    ItemPreview(item: item, client: client)
                 }
         }
     }

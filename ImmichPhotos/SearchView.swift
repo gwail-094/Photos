@@ -284,6 +284,7 @@ struct SearchView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
             .navigationBarBackButtonHidden()
+            .background(SwipeBack())
             .task {
                 if case .collection(let collection) = place {
                     members = await SearchModel.members(of: collection, store: store)

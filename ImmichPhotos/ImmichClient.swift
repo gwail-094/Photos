@@ -61,6 +61,7 @@ struct ImmichAlbum: Decodable, Identifiable {
     let id: String
     let albumName: String
     var albumThumbnailAssetId: String? = nil
+    var assetCount: Int? = nil
     var shared: Bool? = nil
 }
 
@@ -297,6 +298,34 @@ struct ImmichClient {
 
     func add(id: String, toAlbum album: String) async throws {
         try await send("PUT", "albums/\(album)/assets", ["ids": [id]])
+    }
+
+    func rename(album: String, to name: String) async throws {
+        try await send("PATCH", "albums/\(album)", ["albumName": name])
+    }
+
+    /// Deletes the album only; its photos stay.
+    func delete(album: String) async throws {
+        var call = request("albums/\(album)")
+        call.httpMethod = "DELETE"
+        _ = try await data(for: call)
+    }
+
+    func add(ids: [String], toAlbum album: String) async throws {
+        try await send("PUT", "albums/\(album)/assets", ["ids": ids])
+    }
+
+    func remove(ids: [String], fromAlbum album: String) async throws {
+        try await send("DELETE", "albums/\(album)/assets", ["ids": ids])
+    }
+
+    /// The people Immich recognised in a photo.
+    func persons(in id: String) async throws -> [String] {
+        struct Response: Decodable {
+            struct Person: Decodable { let id: String }
+            let people: [Person]?
+        }
+        return try JSONDecoder().decode(Response.self, from: await data(for: request("assets/\(id)"))).people?.map(\.id) ?? []
     }
 
     /// Takes the photo out of the timeline; it stays in Immich's archive.
