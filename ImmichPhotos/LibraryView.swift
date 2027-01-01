@@ -20,15 +20,10 @@ struct LibraryView: View {
     let store: LibraryStore
     let client: ImmichClient
     var results: GridResults?
-    /// Only the library itself has its own bar.
+    /// Only the library itself has Years and Months.
     var bar: LibraryBarState? = nil
-    /// Leaves for another tab from that bar.
-    var leave: ((_ search: Bool) -> Void)? = nil
 
     private var scale: LibraryScale { bar?.scale ?? .all }
-    @State private var scrolling = false
-    /// Handing over to the system's bar on the way to Search.
-    @State private var handingOver = false
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var colorScheme
@@ -90,8 +85,6 @@ struct LibraryView: View {
         let offset: CGFloat
         let atEnd: Bool
         let height: CGFloat
-        /// How far the newest photo is below the screen.
-        let below: CGFloat
     }
 
     /// Blank cells up front keep the newest row full, as in Photos.
@@ -166,7 +159,6 @@ struct LibraryView: View {
             .defaultScrollAnchor(.top, for: .alignment)
             .onScrollPhaseChange { _, phase in
                 if phase == .interacting { touched = true }
-                scrolling = phase == .interacting || phase == .decelerating
             }
             // Immich photos arrive after the first draw; stay with the newest as they do.
             .task(id: shown.count) {
@@ -178,8 +170,7 @@ struct LibraryView: View {
             .onScrollGeometryChange(for: Edge.self) { geometry in
                 Edge(offset: geometry.contentOffset.y + geometry.contentInsets.top,
                      atEnd: geometry.visibleRect.maxY >= geometry.contentSize.height - 40,
-                     height: geometry.contentSize.height,
-                     below: geometry.contentSize.height - geometry.visibleRect.maxY)
+                     height: geometry.contentSize.height)
             } action: { old, edge in
                 // A tap on the status bar scrolls up with no scroll phase. The position still
                 // holds the last place the app scrolled to and would pull the grid back there.
@@ -191,10 +182,6 @@ struct LibraryView: View {
                 }
                 scrolled = edge.offset
                 atEnd = edge.atEnd
-                // Scrolling into older photos folds the tabs into a button, as in Photos.
-                if let bar, scrolling, !bar.folded, edge.below > 60, abs(edge.offset - old.offset) > 1 {
-                    withAnimation(Self.folding) { bar.folded = true }
-                }
             }
             .onScrollGeometryChange(for: CGFloat.self) {
                 // The container already leaves out the bars.
@@ -290,43 +277,21 @@ struct LibraryView: View {
                            reveal: reveal)
             }
         }
+        // The header is gone over Years and Months; the way back stays.
+        .overlay(alignment: .topTrailing) { scaleMenu }
         .safeAreaBar(edge: .bottom) {
             if selecting {
                 if selectionBarShown {
                     if let bar = results?.selectionBar { bar($selecting, $selected) } else { selectionBar }
                 }
-            } else if let bar, let leave {
-                @Bindable var bar = bar
-                LibraryBar(collapsed: bar.folded, scale: $bar.scale, newest: { bar.bottomRequests += 1 }) {
-                    // Years and Months only exist while folded.
-                    bar.scale = .all
-                    // A scroll still coasting under Years or Months mustn't fold them straight back.
-                    scrolling = false
-                    withAnimation(Self.folding) { bar.folded = false }
-                } collections: {
-                    leave(false)
-                } search: {
-                    // Search only opens as it should with the system's bar there to open from.
-                    handingOver = true
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(60))
-                        leave(true)
-                    }
-                }
-                .opacity(handingOver ? 0 : 1)
-                // Sits as low as the system's bar does.
-                .padding(.bottom, -13)
             }
         }
-        // Back from Search, which leaves the system's bar showing until now.
-        .onAppear { handingOver = false }
-        // The library draws its own bar, and a selection has one of its own.
-        .toolbarVisibility(selecting || (bar != nil && !handingOver) ? .hidden : .automatic, for: .tabBar)
+        // A selection has a bar of its own.
+        .toolbarVisibility(selecting ? .hidden : .automatic, for: .tabBar)
         .onChange(of: selecting) {
             bar?.selecting = selecting
             guard selecting else { return selectionBarShown = false }
-            // The library's own bar swaps at once. Elsewhere the system's tab bar has to leave first.
-            guard bar == nil else { return selectionBarShown = true }
+            // The tab bar has to leave first.
             Task {
                 try? await Task.sleep(for: .milliseconds(80))
                 selectionBarShown = selecting
@@ -340,7 +305,6 @@ struct LibraryView: View {
     private func toNewest() {
         guard bar != nil, zooming == nil, drag == nil else { return }
         bar?.scale = .all
-        bar?.folded = false
         touched = false
         // Let go of the last place, or asking for the same edge again does nothing.
         position = ScrollPosition()
@@ -348,8 +312,6 @@ struct LibraryView: View {
             withAnimation(.smooth(duration: 0.45)) { position.scrollTo(edge: .bottom) }
         }
     }
-
-    private static let folding = Animation.bouncy(duration: 0.45, extraBounce: 0.04)
 
     /// Puts a photo's row at the top, or as near as the end of the grid allows. Worked out here
     /// because scrolling to an item can run past the end.
@@ -822,7 +784,25 @@ struct LibraryView: View {
         return FilterMenu(categories: $store.categories, sort: $store.sort, source: $store.source,
                           screenshots: $store.showScreenshots, columnCount: $libraryColumns, aspectGrid: $aspectGrid,
                           steps: steps, zoom: zoomGrid,
-                          joined: joined)
+                          joined: joined, scale: scaleChoice)
+    }
+
+    private var scaleMenu: some View {
+        ZStack {
+            if scale != .all && !selecting {
+                filterMenu(joined: false)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .transition(.opacity)
+            }
+        }
+        .animation(DateScales.animation, value: scale == .all)
+    }
+
+    /// Years, Months and All for the menu, where the library has them.
+    private var scaleChoice: Binding<LibraryScale>? {
+        guard let bar else { return nil }
+        return Binding(get: { bar.scale }, set: { bar.scale = $0 })
     }
 
     private func endSelecting() {

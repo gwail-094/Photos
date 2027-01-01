@@ -19,12 +19,10 @@ struct RootView: View {
     }
 
     var body: some View {
-        TabView(selection: $tab) {
+        TabView(selection: selection) {
             Tab("Library", systemImage: "photo.fill.on.rectangle.fill", value: Screen.library) {
                 NavigationStack {
-                    LibraryView(store: store, client: client, bar: bar) { search in
-                        tab = search ? .search : .collections
-                    }
+                    LibraryView(store: store, client: client, bar: bar)
                         .navigationBarTitleDisplayMode(.inline)
                 }
             }
@@ -58,6 +56,14 @@ struct RootView: View {
         .onChange(of: Backup.shared.running) { _, running in
             if !running && Backup.shared.uploads > 0 { Task { await store.loadServer() } }
         }
+    }
+
+    /// Pressing Library while it is showing goes to the newest photo.
+    private var selection: Binding<Screen> {
+        Binding(get: { tab }, set: { new in
+            if new == .library && tab == .library { bar.bottomRequests += 1 }
+            tab = new
+        })
     }
 
     private func showAsked() {

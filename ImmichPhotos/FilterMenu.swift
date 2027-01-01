@@ -15,6 +15,8 @@ struct FilterMenu: View {
     var largeCover: Binding<Bool>?
     /// Inside a capsule shared with another button, so without glass of its own.
     var joined = false
+    /// Years, Months and All, which only the library itself has.
+    var scale: Binding<LibraryScale>?
 
     var body: some View {
         Menu {
@@ -58,6 +60,21 @@ struct FilterMenu: View {
                         }
                     }
                 }
+            }
+
+            if let scale {
+                Section {
+                    // Side by side, so the whole menu still fits on the screen.
+                    ControlGroup {
+                        ForEach(LibraryScale.allCases) { option in
+                            Toggle(option.rawValue, isOn: Binding(
+                                get: { scale.wrappedValue == option }, set: { _ in scale.wrappedValue = option }))
+                        }
+                    }
+                    .controlGroupStyle(.compactMenu)
+                }
+                // These change the whole page, so the menu gets out of the way.
+                .menuActionDismissBehavior(.enabled)
             }
         } label: {
             // Only the label changes with the filters. Swapping the button style would
