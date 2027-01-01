@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.17",
+          "buildVersion": "34",
+          "date": "2027-01-01",
+          "localizedDescription": "The library uses the system tab bar, and pressing Library again goes to the newest photos. Select All turns into Deselect All, groups show their people's photos, the info map has a pin, carousels snap to cards, and held cards lift properly. Server options are gone from the filter menu.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.17/ImmichPhotos.ipa",
+          "size": 8577807,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.16",
           "buildVersion": "32",
           "date": "2027-01-01",
@@ -162,11 +171,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.16",
+      "version": "0.17",
       "versionDate": "2027-01-01",
-      "versionDescription": "Adds a Map section, a People page with tall cards and groups, and Show in Library with a wiggle. Hidden and Recently Deleted have the full viewer and menus. Favorites are now saved to Immich too, and section titles are no longer grey.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.16/ImmichPhotos.ipa",
-      "size": 8570562
+      "versionDescription": "The library uses the system tab bar, and pressing Library again goes to the newest photos. Select All turns into Deselect All, groups show their people's photos, the info map has a pin, carousels snap to cards, and held cards lift properly. Server options are gone from the filter menu.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.17/ImmichPhotos.ipa",
+      "size": 8577807
     }
   ],
   "news": []
