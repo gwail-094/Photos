@@ -15,6 +15,8 @@ struct Thumbnail: View {
     /// Show the whole picture instead of filling the square.
     var fit = false
     var aspect: CGFloat = 1
+    /// Draw whatever is already loaded straight away, without a blank frame first.
+    var early = false
 
     @State private var image: UIImage?
 
@@ -59,7 +61,7 @@ struct Thumbnail: View {
         Color(fit ? .systemBackground : .secondarySystemBackground)
             .aspectRatio(aspect, contentMode: .fit)
             .overlay {
-                if let image {
+                if let image = image ?? (early ? Self.cached(item.id) : nil) {
                     Image(uiImage: image).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
                 }
             }
@@ -101,6 +103,9 @@ struct Thumbnail: View {
     }
 
     private func store(_ image: UIImage, _ key: NSString) {
+        // The strip's tiny pictures don't replace the sharper one a photo is animated with.
+        if key as String == item.id, let old = cache.object(forKey: key),
+           old.size.width * old.scale > image.size.width * image.scale { return }
         let cost = Int(image.size.width * image.scale * image.size.height * image.scale * 4)
         cache.setObject(image, forKey: key, cost: cost)
     }

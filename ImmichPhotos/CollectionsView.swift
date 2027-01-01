@@ -19,12 +19,14 @@ struct CollectionsView: View {
     @State private var width: CGFloat = 400
     @State private var scrolled = false
     // Set by the featured photos' long-press menu.
-    @State private var shared: SharedFile?
+    @State private var exporter = Exporter()
     @State private var hiding: LibraryItem?
     @State private var trashing: LibraryItem?
     @State private var albumFor: LibraryItem?
     @State private var albumName = ""
     @State private var actionError: String?
+    @State private var opened: Opened?
+    private struct Opened: Identifiable { let id: String }
 
     private var order: [CollectionSection] {
         let saved = storedOrder.split(separator: ",").compactMap { CollectionSection(rawValue: String($0)) }
@@ -60,10 +62,12 @@ struct CollectionsView: View {
             .toolbarVisibility(reordering ? .hidden : .automatic, for: .tabBar)
             .navigationDestination(for: CollectionPlace.self) { place in
                 switch place {
-                case .allAlbums: AlbumGrid(store: store, client: client, data: $data, sharedOnly: false)
-                case .sharedAlbums: AlbumGrid(store: store, client: client, data: $data, sharedOnly: true)
+                case .allAlbums: AlbumGrid(store: store, client: client, data: $data, sharedOnly: false) { path.append($0) }
+                case .sharedAlbums: AlbumGrid(store: store, client: client, data: $data, sharedOnly: true) { path.append($0) }
                 case .allPeople: PeopleGrid(client: client, people: data.people)
                 case .allDays: DayGrid(store: store, client: client)
+                case .group(let album) where album.kind == .album:
+                    AlbumPage(store: store, client: client, album: album) { Task { await reload() } }
                 default: CollectionPage(store: store, client: client, place: place)
                 }
             }
@@ -71,7 +75,14 @@ struct CollectionsView: View {
         // Again once the photos are in, as the covers come from among them.
         .task(id: store.isLoading) { await reload() }
         .sheet(isPresented: $editingPins) { pinEditor }
-        .sheet(item: $shared) { ShareSheet(url: $0.url) }
+        .fullScreenCover(item: $opened) { first in
+            PhotoViewer(store: store, client: client, start: first.id,
+                        source: { CollectionPage.items(for: .featured, in: store.items, store: store) }) { _ in
+            } onClose: {
+                opened = nil
+            }
+        }
+        .sharing(exporter)
         .confirmationDialog("This photo is only on Immich.", isPresented: present($hiding),
                             titleVisibility: .visible, presenting: hiding) { item in
             Button("Move to Immich Archive", role: .destructive) { act { try await store.hide(item) } }
@@ -338,7 +349,8 @@ struct CollectionsView: View {
                         AlbumTile(card: album, item: cover(album, in: items), client: client, side: side)
                     }
                     .buttonStyle(.plain)
-                    .modifier(AlbumMenu(store: store, card: album, changed: reload))
+                    .modifier(AlbumMenu(store: store, card: album, cover: cover(album, in: items),
+                                        open: { path.append(.group(album.collection)) }, changed: reload))
                 }
             }
             .frame(height: side)
@@ -421,10 +433,22 @@ struct CollectionsView: View {
                         Button("Unpin", systemImage: "pin.slash", role: .destructive) {
                             withAnimation { storedPinned = Pins.toggled(key, in: storedPinned) }
                         }
+                    } preview: {
+                        pinPreview(key, items: items)
                     }
                 }
             }
             .frame(height: tile)
+        }
+    }
+
+    @ViewBuilder private func pinPreview(_ key: String, items: [LibraryItem]) -> some View {
+        if let pin = PinnedItem(rawValue: key) {
+            pinCard(pin, items: items)
+                .background { TapOpens { open(pin.place, locked: pin.locked) } }
+        } else if let album = data.albums.first(where: { Pins.key(album: $0.collection) == key }) {
+            AlbumTile(card: album, item: cover(album, in: items), client: client, side: 280)
+                .background { TapOpens { path.append(.group(album.collection)) } }
         }
     }
 
@@ -535,7 +559,9 @@ struct CollectionsView: View {
                         CollectionTile(title: "", side: tile) { Thumbnail(item: item, client: client, pixels: 500) }
                     }
                     .buttonStyle(.plain)
-                    .contextMenu { featuredMenu(item) } preview: { ItemPreview(item: item, client: client, tallest: 230) }
+                    .contextMenu { featuredMenu(item) } preview: {
+                        ItemPreview(item: item, client: client, tallest: 230) { opened = Opened(id: item.id) }
+                    }
                 }
             }
             .frame(height: tile)
@@ -545,7 +571,7 @@ struct CollectionsView: View {
     @ViewBuilder private func featuredMenu(_ item: LibraryItem) -> some View {
         Button("Copy", systemImage: "doc.on.doc") { act { try await store.copy(item) } }
         Button("Share", systemImage: "square.and.arrow.up") {
-            act { shared = SharedFile(url: try await PhotoDetails.exportFile(of: item, client: client)) }
+            exporter.share([item], client: client)
         }
         Button(item.isFavorite ? "Unfavorite" : "Favorite", systemImage: item.isFavorite ? "heart.slash" : "heart") {
             act { try await store.toggleFavorite(item) }

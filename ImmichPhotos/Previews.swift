@@ -8,6 +8,7 @@ struct ItemPreview: View {
     let client: ImmichClient
     /// Lower where the menu under it is long.
     var tallest: CGFloat = 440
+    var open: (() -> Void)?
 
     @State private var player: AVQueuePlayer?
     @State private var looper: AVPlayerLooper?
@@ -17,6 +18,7 @@ struct ItemPreview: View {
         Thumbnail(item: item, client: client, pixels: 1200, aspect: item.aspect)
             .overlay { if let player { PlayerSurface(player: player) } }
             .frame(width: width, height: width / item.aspect)
+            .background { if let open { TapOpens(action: open) } }
             .task { if item.isVideo { await play() } }
             .onDisappear { player?.pause() }
     }

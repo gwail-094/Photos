@@ -54,6 +54,21 @@ extension LibraryStore {
         }
     }
 
+    /// Several at once, so that iOS only asks once.
+    func hide(_ many: [LibraryItem]) async throws {
+        let assets = many.compactMap { if case .device(let asset) = $0.source { asset } else { nil } }
+        if !assets.isEmpty {
+            try await PHPhotoLibrary.shared().performChanges {
+                for asset in assets { PHAssetChangeRequest(for: asset).isHidden = true }
+            }
+            await reloadDevice()
+        }
+        for case .server(let id) in many.map(\.source) {
+            try await client.archive(id: id)
+            await forgetServerAsset(id)
+        }
+    }
+
     func add(_ item: LibraryItem, toDeviceAlbum id: String) async throws {
         guard case .device(let asset) = item.source,
               let album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject

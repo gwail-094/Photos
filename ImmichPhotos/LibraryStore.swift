@@ -450,6 +450,23 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         return result.sorted { $0.date < $1.date }
     }
 
+    /// An Immich album's photos. Those outside your own timeline, such as other people's
+    /// in a shared album or archived ones, come back as "extra".
+    func albumItems(_ album: String) async throws -> (own: Set<String>, extra: [LibraryItem]) {
+        var assets: [ImmichAsset] = []
+        var cursor: String?
+        repeat {
+            let page = try await client.assets(cursor: cursor, album: album)
+            assets += page.items.filter { !$0.isTrashed && ($0.visibility == "timeline" || $0.visibility == "archive") }
+            cursor = page.next
+        } while cursor != nil
+        let wanted = Set(assets.map(\.id))
+        let own = items.filter { $0.immichID.map(wanted.contains) == true }
+        let have = Set(own.compactMap(\.immichID))
+        let extra = await Self.merged(device: [], server: assets.filter { !have.contains($0.id) })
+        return (Set(own.map(\.id)), extra)
+    }
+
     /// Photos Immich holds outside the timeline, shaped like the rest.
     func putAway(trashed: Bool) async throws -> [LibraryItem] {
         await Self.merged(device: [], server: try await client.putAway(trashed: trashed))

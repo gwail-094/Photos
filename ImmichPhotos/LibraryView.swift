@@ -9,6 +9,9 @@ struct GridResults {
     let setColumns: (Int) -> Void
     /// Given whether photos are being selected, and which.
     let header: (Binding<Bool>, Binding<Set<String>>) -> AnyView
+    /// A large picture that scrolls away above the grid, running under the header.
+    var cover: (() -> AnyView)? = nil
+    var selectionBar: ((Binding<Bool>, Binding<Set<String>>) -> AnyView)? = nil
 }
 
 struct LibraryView: View {
@@ -24,8 +27,8 @@ struct LibraryView: View {
     @State private var selecting = false
     @State private var selected = Set<String>()
     @State private var topDate: Date?
+    @State private var exporter = Exporter()
     // Set by the long-press menu.
-    @State private var shared: SharedFile?
     @State private var hiding: LibraryItem?
     @State private var trashing: LibraryItem?
     @State private var albumFor: LibraryItem?
@@ -56,14 +59,13 @@ struct LibraryView: View {
     @State private var pinchLoaded = 0
     /// The height between the bars.
     @State private var visibleHeight: CGFloat = 0
+    @State private var coverHeight: CGFloat = 0
 
     private var items: [LibraryItem] { results?.items() ?? store.shown }
     private var columnCount: Int { results?.columns ?? libraryColumns }
     @State private var deleting = false
-    @State private var sharedMany: SharedFiles?
 
     private struct Opened: Identifiable { let id: String }
-    private struct SharedFiles: Identifiable { let id = UUID(); let urls: [URL] }
     private final class Frames { var byID: [String: CGRect] = [:] }
 
     private struct Drag {
@@ -95,17 +97,14 @@ struct LibraryView: View {
         let overPhotos = scrolled > 8 && !shown.isEmpty
         GeometryReader { proxy in
             ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: columnCount), spacing: 2) {
-                    ForEach(0..<blanks, id: \.self) { _ in
-                        Color.clear.aspectRatio(1, contentMode: .fit)
+                if let cover = results?.cover {
+                    VStack(spacing: 2) {
+                        cover().onGeometryChange(for: CGFloat.self) { $0.size.height } action: { coverHeight = $0 }
+                        grid(shown, width: proxy.size.width)
                     }
-                    ForEach(shown) { item in
-                        cell(item, pixels: proxy.size.width / CGFloat(columnCount) * displayScale)
-                    }
+                } else {
+                    grid(shown, width: proxy.size.width)
                 }
-                .scrollTargetLayout()
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { gridFrame = $0 }
-                .gesture(HoldAndDrag(isEnabled: selecting, changed: dragged, ended: endDrag))
             }
             .scrollPosition($position)
             .scrollDisabled(zooming != nil)
@@ -175,7 +174,6 @@ struct LibraryView: View {
             touched = false
             position = ScrollPosition()
         }
-        .sheet(item: $shared) { ShareSheet(url: $0.url) }
         .sheet(item: $dating) { item in
             DateSheet(date: item.date) { date in act { try await store.setDate(date, of: item) } }
         }
@@ -219,6 +217,8 @@ struct LibraryView: View {
             }
             .navigationTransition(.zoom(sourceID: showing ?? opened.id, in: zoom))
         }
+        // The cover reaches the top of the screen.
+        .ignoresSafeArea(edges: results?.cover == nil ? [] : .top)
         .safeAreaBar(edge: .top) {
             Group {
                 if let results { results.header($selecting, $selected) } else { header(overPhotos: overPhotos) }
@@ -238,10 +238,27 @@ struct LibraryView: View {
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .overlay { if shown.isEmpty { emptyState } }
         .safeAreaBar(edge: .bottom) {
-            if results != nil && selecting { selectionBar }
+            if selecting {
+                if let bar = results?.selectionBar { bar($selecting, $selected) } else { selectionBar }
+            }
         }
         // The bar for the selection takes the place of the tabs and the search field.
-        .toolbarVisibility(results != nil && selecting ? .hidden : .automatic, for: .tabBar)
+        .toolbarVisibility(selecting ? .hidden : .automatic, for: .tabBar)
+        .sharing(exporter)
+    }
+
+    private func grid(_ shown: [LibraryItem], width: CGFloat) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: columnCount), spacing: 2) {
+            ForEach(0..<blanks, id: \.self) { _ in
+                Color.clear.aspectRatio(1, contentMode: .fit)
+            }
+            ForEach(shown) { item in
+                cell(item, pixels: width / CGFloat(columnCount) * displayScale)
+            }
+        }
+        .scrollTargetLayout()
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { gridFrame = $0 }
+        .gesture(HoldAndDrag(isEnabled: selecting, changed: dragged, ended: endDrag))
     }
 
     // MARK: Zooming
@@ -304,7 +321,7 @@ struct LibraryView: View {
         let held = final.point(of: zoom.anchor, unit: zoom.unit)
         // Content can't be scrolled past either end.
         let restingTop = gridFrame.minY + scrolled
-        let offset = min(max(restingTop - (zoom.finger - held.y), 0), max(final.height - visibleHeight, 0))
+        let offset = min(max(restingTop - (zoom.finger - held.y), 0), max(final.height + (results?.cover == nil ? 0 : coverHeight) - visibleHeight, 0))
         withAnimation(.snappy(duration: 0.28, extraBounce: 0)) {
             zooming?.columns = CGFloat(target)
             zooming?.finger = restingTop - offset + held.y
@@ -360,44 +377,36 @@ struct LibraryView: View {
     private var chosen: [LibraryItem] { items.filter { selected.contains($0.id) } }
 
     private var selectionBar: some View {
-        HStack {
-            Button {
-                act {
-                    var files: [URL] = []
-                    for item in chosen { files.append(try await PhotoDetails.exportFile(of: item, client: client)) }
-                    sharedMany = SharedFiles(urls: files)
-                }
-            } label: {
+        let many = chosen
+        return HStack {
+            Button { exporter.share(many, client: client) } label: {
                 Image(systemName: "square.and.arrow.up").frame(width: 30, height: 30)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
             .accessibilityLabel("Share")
+            .disabled(many.isEmpty)
             Spacer()
-            Text(selected.isEmpty ? "Select Items" : "\(selected.count) Selected")
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 16)
-                .frame(height: 44)
-                .glassEffect()
+            ShowSelectedButton(client: client, items: many, selected: $selected)
             Spacer()
             Button {
                 // iOS asks for the iPhone's photos itself.
-                if chosen.allSatisfy(\.isOnDevice) { deleteChosen() } else { deleting = true }
+                if many.allSatisfy(\.isOnDevice) { deleteChosen() } else { deleting = true }
             } label: {
                 Image(systemName: "trash").frame(width: 30, height: 30)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
             .accessibilityLabel("Delete")
+            .disabled(many.isEmpty)
             .confirmationDialog("", isPresented: $deleting, titleVisibility: .hidden) {
-                Button("Delete \(selected.count) Item\(selected.count == 1 ? "" : "s")", role: .destructive) { deleteChosen() }
+                Button("Delete \(many.count) Item\(many.count == 1 ? "" : "s")", role: .destructive) { deleteChosen() }
             } message: {
-                Text("Photos only on Immich go to the Immich Trash.")
+                Text("\(many.count == 1 ? "This item" : "These items") will be deleted from the library. "
+                     + "\(many.count == 1 ? "It" : "They") will be in Recently Deleted.")
             }
         }
-        .disabled(selected.isEmpty)
         .padding(.horizontal)
-        .sheet(item: $sharedMany) { ShareSheet(urls: $0.urls) }
     }
 
     private func deleteChosen() {
@@ -418,7 +427,10 @@ struct LibraryView: View {
                 .contextMenu {
                     menu(for: item)
                 } preview: {
-                    ItemPreview(item: item, client: client)
+                    ItemPreview(item: item, client: client) {
+                        showing = item.id
+                        opened = Opened(id: item.id)
+                    }
                 }
         }
     }
@@ -510,7 +522,7 @@ struct LibraryView: View {
         }
         Section {
             Button("Share", systemImage: "square.and.arrow.up") {
-                act { shared = SharedFile(url: try await PhotoDetails.exportFile(of: item, client: client)) }
+                exporter.share([item], client: client)
             }
             Button(item.isFavorite ? "Unfavorite" : "Favorite",
                    systemImage: item.isFavorite ? "heart.slash" : "heart") {
@@ -627,9 +639,7 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Library").font(.largeTitle.bold())
                 Group {
-                    if selecting {
-                        Text("\(selected.count) selected")
-                    } else if atEnd || topDate == nil {
+                    if atEnd || topDate == nil {
                         Text(countLabel)
                     } else if let topDate {
                         Text(topDate, format: .dateTime.day().month(.abbreviated).year())
@@ -643,21 +653,46 @@ struct LibraryView: View {
             .foregroundStyle(overPhotos ? .white : .primary)
             Spacer()
             if store.isLoading || store.isFiltering { ProgressView().padding(.top, 12) }
-            @Bindable var store = store
-            FilterMenu(categories: $store.categories, sort: $store.sort, source: $store.source,
-                       screenshots: $store.showScreenshots, columnCount: $libraryColumns, aspectGrid: $aspectGrid,
-                       steps: steps, zoom: zoomGrid,
-                       reload: { Task { await store.loadServer() } }, signOut: session.logOut)
-            Button {
-                selecting.toggle()
-                selected = []
-                endDrag()
-            } label: {
-                Text(selecting ? "Cancel" : "Select").frame(height: 30).padding(.horizontal, 4)
+            if selecting {
+                // Filter and ••• share one capsule, with Close beside it.
+                HStack(spacing: 4) {
+                    filterMenu(joined: true)
+                    SelectionMenu(store: store, client: client, exporter: exporter, items: chosen, done: endSelecting)
+                        .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 44)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                Button(action: endSelecting) { Image(systemName: "xmark").frame(width: 30, height: 30) }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel("Cancel")
+            } else {
+                filterMenu(joined: false)
+                Button {
+                    selecting = true
+                    selected = []
+                } label: {
+                    Text("Select").frame(height: 30).padding(.horizontal, 4)
+                }
+                .buttonStyle(.glass)
             }
-            .buttonStyle(.glass)
         }
         .padding(.horizontal)
+    }
+
+    private func filterMenu(joined: Bool) -> some View {
+        @Bindable var store = store
+        return FilterMenu(categories: $store.categories, sort: $store.sort, source: $store.source,
+                          screenshots: $store.showScreenshots, columnCount: $libraryColumns, aspectGrid: $aspectGrid,
+                          steps: steps, zoom: zoomGrid,
+                          reload: { Task { await store.loadServer() } }, signOut: session.logOut, joined: joined)
+    }
+
+    private func endSelecting() {
+        selecting = false
+        selected = []
+        endDrag()
     }
 
     @ViewBuilder private var emptyState: some View {

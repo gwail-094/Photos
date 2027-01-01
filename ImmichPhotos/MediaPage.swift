@@ -47,6 +47,8 @@ struct MediaPage: View {
     let playback: Playback
     /// Whether the bars are showing.
     let chrome: Bool
+    /// Being flipped past in the thumbnail strip: the small picture will do.
+    var passing = false
     let onTap: () -> Void
     let onZoom: () -> Void
     var onZoomed: (Bool) -> Void = { _ in }
@@ -66,13 +68,24 @@ struct MediaPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task { await load() }
+        .task(id: passing) {
+            if !passing {
+                // Flipping past doesn't remake a video that is already there.
+                if player == nil { await load() }
+            } else if !item.isVideo && image == nil {
+                let small = await Thumbnail.load(item, client: client)
+                if image == nil { image = small }
+            }
+        }
         .onChange(of: image) { _, image in
             if let image { Sharp.cache.setObject(image, forKey: item.id as NSString) }
         }
         // The original is large, so only the photo being looked at gets it.
-        .task(id: isCurrent) {
-            if isCurrent && !item.isVideo { await loadOriginal() }
+        .task(id: isCurrent && !passing) {
+            guard isCurrent && !passing && !item.isVideo else { return }
+            // Not for photos that are only swiped past.
+            try? await Task.sleep(for: .milliseconds(250))
+            if !Task.isCancelled { await loadOriginal() }
         }
         // Only the page being looked at plays.
         .onChange(of: [isCurrent, player != nil], initial: true) {
@@ -175,6 +188,7 @@ struct ZoomableImage: UIViewRepresentable {
             UIView.animate(withDuration: 0.25, delay: 0, options: .allowUserInteraction) { view.placeImage() }
         }
         guard view.imageView.image !== image else { return }
+        defer { view.roundCorners() }
         // Cross-fade from the small picture to the sharper one.
         if view.imageView.image == nil {
             view.imageView.image = image
@@ -196,6 +210,7 @@ struct ZoomableImage: UIViewRepresentable {
         var onZoom: () -> Void = {}
         var onZoomed: (Bool) -> Void = { _ in }
         private var laidOut = CGSize.zero
+        private var wasZoomed = false
 
         init() {
             super.init(frame: .zero)
@@ -234,7 +249,22 @@ struct ZoomableImage: UIViewRepresentable {
         func placeImage() {
             guard let size = imageView.image?.size, size.height > 0, laidOut != .zero else { return }
             imageView.frame = PhotoLayout.frame(aspect: size.width / size.height, screen: laidOut, chrome: chrome)
-            imageView.layer.cornerRadius = PhotoLayout.corner(of: imageView.frame, screen: laidOut, chrome: chrome)
+            roundCorners()
+        }
+
+        /// Square while zoomed in.
+        func roundCorners() {
+            imageView.layer.cornerRadius = zoomScale > 1.01
+                ? 0 : PhotoLayout.corner(of: imageView.frame, screen: laidOut, chrome: chrome)
+        }
+
+        // Told during the pinch, so the thumbnail strip goes as soon as the photo grows.
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            roundCorners()
+            let zoomed = zoomScale > 1.01
+            guard zoomed != wasZoomed else { return }
+            wasZoomed = zoomed
+            onZoomed(zoomed)
         }
 
         // At 1x there is nothing to pan, so leave drags to the pager and swipe-to-close.
@@ -245,11 +275,6 @@ struct ZoomableImage: UIViewRepresentable {
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }
 
-        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-            onZoomed(scale > 1.01)
-        }
-
-        // Get the bars out of the way while looking closely.
         func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { onZoom() }
 
         @objc private func singleTapped() { onTap() }

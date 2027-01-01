@@ -15,7 +15,10 @@ struct FilmStrip: View {
     let current: String
     let pager: PagerPosition
     let select: (String) -> Void
+    /// Told while the strip is being flipped through, so the page above can stay light.
+    let scrubbed: (Bool) -> Void
 
+    @State private var haptics = UISelectionFeedbackGenerator()
     /// Which photo is in the middle, counted from the first.
     @State private var position: Double
     /// 1 while the open photo stands apart, 0 while the strip is being dragged.
@@ -28,12 +31,13 @@ struct FilmStrip: View {
     private static let extra = 32.0
 
     init(items: [LibraryItem], client: ImmichClient, current: String, pager: PagerPosition,
-         select: @escaping (String) -> Void) {
+         select: @escaping (String) -> Void, scrubbed: @escaping (Bool) -> Void) {
         self.items = items
         self.client = client
         self.current = current
         self.pager = pager
         self.select = select
+        self.scrubbed = scrubbed
         _position = State(initialValue: Double(items.firstIndex { $0.id == current } ?? 0))
     }
 
@@ -41,13 +45,14 @@ struct FilmStrip: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let reach = Int(proxy.size.width / Self.pitch / 2) + 3
+            // Well past both edges, so that pictures are in before they are scrolled to.
+            let reach = Int(proxy.size.width / Self.pitch / 2) + 16
             let middle = Int(position.rounded())
             let low = max(min(middle - reach, items.count - 1), 0)
             let high = max(min(middle + reach, items.count - 1), low)
             ZStack {
                 ForEach(slots(low, high)) { slot in
-                    Thumbnail(item: slot.item, client: client, pixels: 120)
+                    Thumbnail(item: slot.item, client: client, pixels: 120, early: true)
                         .frame(width: Self.width + 10 * open * nearness(slot.number), height: Self.height)
                         .clipShape(.rect(cornerRadius: 4))
                         .offset(x: offset(slot.number))
@@ -70,14 +75,20 @@ struct FilmStrip: View {
                     guard scrubbing, !items.isEmpty else { return }
                     position = min(max(x / Self.pitch, 0), Double(items.count - 1))
                     let under = items[Int(position.rounded())].id
-                    if under != current { select(under) }
+                    if under != current {
+                        haptics.selectionChanged()
+                        select(under)
+                    }
                 }
                 .onScrollPhaseChange { _, phase in
                     if phase == .interacting {
+                        haptics.prepare()
+                        scrubbed(true)
                         scrubbing = true
                         withAnimation(.easeOut(duration: 0.2)) { open = 0 }
                     } else if phase == .idle && scrubbing {
                         scrubbing = false
+                        scrubbed(false)
                         settle()
                     }
                 }

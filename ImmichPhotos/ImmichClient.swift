@@ -116,7 +116,7 @@ struct ImmichClient {
     }
 
     /// One page of the timeline, newest first. Pass the returned cursor to get the next one.
-    func assets(cursor: String?, notInAlbum: Bool = false) async throws -> (items: [ImmichAsset], next: String?) {
+    func assets(cursor: String?, notInAlbum: Bool = false, album: String? = nil) async throws -> (items: [ImmichAsset], next: String?) {
         struct Response: Decodable {
             struct Assets: Decodable {
                 let items: [ImmichAsset]
@@ -126,6 +126,7 @@ struct ImmichClient {
         }
         var body: [String: Any] = ["size": 1000, "withExif": true]
         if notInAlbum { body["isNotInAlbum"] = true }
+        if let album { body["albumIds"] = [album] }
         if let cursor { body["cursor"] = cursor }
         var post = request("search/metadata")
         post.httpMethod = "POST"

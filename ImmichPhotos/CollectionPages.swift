@@ -125,6 +125,10 @@ struct CollectionPage: View {
     @State private var members: Set<String>?
     @State private var putAway: [LibraryItem]?
     @State private var problem: String?
+    @State private var opened: Opened?
+    @Namespace private var zoom
+
+    private struct Opened: Identifiable { let id: String }
 
     static func items(for place: CollectionPlace, in all: [LibraryItem], store: LibraryStore) -> [LibraryItem] {
         let calendar = Calendar.current
@@ -182,7 +186,13 @@ struct CollectionPage: View {
                 // Only to look at: the library's actions don't apply to photos that are put away.
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
-                        ForEach(shown()) { Thumbnail(item: $0, client: client, pixels: 400) }
+                        ForEach(shown()) { item in
+                            Button { opened = Opened(id: item.id) } label: {
+                                Thumbnail(item: item, client: client, pixels: 400)
+                            }
+                            .buttonStyle(.plain)
+                            .matchedTransitionSource(id: item.id, in: zoom)
+                        }
                     }
                 }
             } else {
@@ -205,6 +215,13 @@ struct CollectionPage: View {
         }
         .toolbarVisibility(.hidden, for: .navigationBar)
         .background(SwipeBack())
+        .fullScreenCover(item: $opened) { first in
+            PhotoViewer(store: store, client: client, start: first.id, source: shown, readOnly: true) { _ in
+            } onClose: {
+                opened = nil
+            }
+            .navigationTransition(.zoom(sourceID: first.id, in: zoom))
+        }
         .task {
             if case .group(let collection) = place {
                 members = await SearchModel.members(of: collection, store: store)
@@ -271,6 +288,7 @@ struct AlbumGrid: View {
     let client: ImmichClient
     @Binding var data: CollectionsData
     let sharedOnly: Bool
+    let open: (CollectionPlace) -> Void
 
     var body: some View {
         CardGrid(title: sharedOnly ? "Shared Albums" : "Albums") { side in
@@ -281,7 +299,9 @@ struct AlbumGrid: View {
                               client: client, side: side)
                 }
                 .buttonStyle(.plain)
-                .modifier(AlbumMenu(store: store, card: album) {
+                .modifier(AlbumMenu(store: store, card: album,
+                                    cover: album.cover.flatMap { id in store.items.last { $0.id == id || $0.twin == id } },
+                                    open: { open(.group(album.collection)) }) {
                     var fresh = data
                     await fresh.load(store: store)
                     data = fresh

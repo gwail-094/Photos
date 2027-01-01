@@ -14,6 +14,9 @@ struct FilterMenu: View {
     let zoom: (Int) -> Void
     var reload: (() -> Void)?
     var signOut: (() -> Void)?
+    var largeCover: Binding<Bool>?
+    /// Inside a capsule shared with another button, so without glass of its own.
+    var joined = false
 
     var body: some View {
         Menu {
@@ -52,6 +55,9 @@ struct FilterMenu: View {
                     }
                     Section("Show:") {
                         Toggle("Screenshots", systemImage: "camera.viewfinder", isOn: $screenshots)
+                        if let largeCover {
+                            Toggle("Large Album Cover", systemImage: "play.rectangle", isOn: largeCover)
+                        }
                     }
                 }
                 Menu("Immich", systemImage: "server.rack") {
@@ -80,8 +86,7 @@ struct FilterMenu: View {
         .menuOrder(.fixed)
         // Taps change the grid behind; only tapping outside closes the menu.
         .menuActionDismissBehavior(.disabled)
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
+        .modifier(FilterButtonStyle(joined: joined))
         .accessibilityLabel("Filter")
     }
 
@@ -112,5 +117,17 @@ struct FilterMenu: View {
             set: { on in
                 if on { categories.insert(category) } else { categories.remove(category) }
             }))
+    }
+}
+
+private struct FilterButtonStyle: ViewModifier {
+    let joined: Bool
+
+    func body(content: Content) -> some View {
+        if joined {
+            content.buttonStyle(.plain)
+        } else {
+            content.buttonStyle(.glass).buttonBorderShape(.circle)
+        }
     }
 }

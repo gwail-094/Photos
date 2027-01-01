@@ -5,6 +5,8 @@ struct PhotoViewer: View {
     let client: ImmichClient
     /// What to page through, when it isn't the library.
     let source: (() -> [LibraryItem])?
+    /// For photos that are put away: they can be watched but not changed.
+    var readOnly = false
     private var list: [LibraryItem] { source?() ?? store.shown }
     /// Tells the grid which photo is open, scrolling to it if needed.
     let onShowing: (String) -> Void
@@ -15,6 +17,8 @@ struct PhotoViewer: View {
     @State private var raising = false
     @State private var places: [String: String] = [:]
     @State private var zoomed = false
+    /// The thumbnail strip is being dragged through.
+    @State private var scrubbingStrip = false
     @State private var screen = CGSize.zero
     @State private var current: String
     @State private var pagerID: String?
@@ -35,13 +39,16 @@ struct PhotoViewer: View {
     @State private var locating: LibraryItem?
     @State private var confirmTrash = false
     @Namespace private var glass
-    @State private var shared: SharedFile?
-    @State private var preparingShare = false
+    @State private var exporter = Exporter()
     @State private var error: String?
     @State private var index = 0
 
     init(store: LibraryStore, client: ImmichClient, start: String, source: (() -> [LibraryItem])? = nil,
+         readOnly: Bool = false, playing: Bool = false,
          onShowing: @escaping (String) -> Void, onClose: @escaping () -> Void) {
+        self.readOnly = readOnly
+        _slideshow = State(initialValue: playing)
+        _chromeHidden = State(initialValue: playing)
         self.store = store
         self.client = client
         self.source = source
@@ -100,11 +107,18 @@ struct PhotoViewer: View {
                                 .modifier(Away(when: showInfo && !infoClosing))
                         }
                         // Scrubbing leaves only the video and its bar.
-                        FilmStrip(items: items, client: client, current: current, pager: paging) { show($0) }
-                            .modifier(Away(when: showInfo && !infoClosing))
+                        FilmStrip(items: items, client: client, current: current, pager: paging) {
+                            show($0)
+                        } scrubbed: {
+                            scrubbingStrip = $0
+                        }
+                            // A zoomed photo keeps the buttons but not the strip.
+                            .modifier(Away(when: (showInfo && !infoClosing) || zoomed))
                             .opacity(playback.scrubbing ? 0 : 1)
-                        bottomBar
-                            .opacity(playback.scrubbing ? 0 : 1)
+                        if !readOnly {
+                            bottomBar
+                                .opacity(playback.scrubbing ? 0 : 1)
+                        }
                     }
                 }
             }
@@ -112,7 +126,7 @@ struct PhotoViewer: View {
                 (chromeHidden ? Color.black : Color(.systemBackground)).ignoresSafeArea()
             }
             .overlay(alignment: .bottomTrailing) {
-                if !chromeHidden && !typing { trash.opacity(playback.scrubbing ? 0 : 1) }
+                if !chromeHidden && !typing && !readOnly { trash.opacity(playback.scrubbing ? 0 : 1) }
             }
             .overlay {
                 if let editing {
@@ -123,9 +137,13 @@ struct PhotoViewer: View {
                 }
             }
             .onChange(of: current) { confirmTrash = false }
-            .task(id: current) {
+            // Only once it rests: the grid behind follows along, which is too much work for every photo passed.
+            .task(id: scrubbingStrip ? "" : current) {
+                guard !scrubbingStrip else { return }
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled else { return }
                 onShowing(current)
-                store.viewed(current)
+                if !readOnly { store.viewed(current) }
             }
             .onChange(of: editing?.id) { _, editing in
                 if editing != nil { playback.pause() }
@@ -192,7 +210,7 @@ struct PhotoViewer: View {
                     withAnimation(.easeInOut(duration: 0.6)) { pagerID = ids[(at + 1) % ids.count] }
                 }
             }
-            .sheet(item: $shared) { ShareSheet(url: $0.url) }
+            .sharing(exporter)
             .alert("Something went wrong", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             } message: {
                 Text(error ?? "")
@@ -222,6 +240,7 @@ struct PhotoViewer: View {
     private func close() {
         showInfo = false
         playback.pause()
+        onShowing(current)
         onClose()
     }
 
@@ -233,7 +252,7 @@ struct PhotoViewer: View {
 
     /// Pull the photo up for its details. Pulling down is the zoom transition's own gesture.
     private var pullUp: VerticalPull {
-        VerticalPull(isEnabled: raising || (!zoomed && !showInfo)) {
+        VerticalPull(isEnabled: !readOnly && (raising || (!zoomed && !showInfo))) {
             raising = true
             openInfo()
         } moved: { distance in
@@ -267,11 +286,11 @@ struct PhotoViewer: View {
             LazyHStack(spacing: 0) {
                 ForEach(items) { item in
                     MediaPage(item: item, client: client, isCurrent: item.id == current, playback: playback,
-                              chrome: !chromeHidden) {
+                              chrome: !chromeHidden, passing: scrubbingStrip) {
                         slideshow = false
                         withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() }
                     } onZoom: {
-                        withAnimation(.easeInOut(duration: 0.2)) { chromeHidden = true }
+                        slideshow = false
                     } onZoomed: {
                         zoomed = $0
                     }
@@ -327,6 +346,7 @@ struct PhotoViewer: View {
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive())
+                .allowsHitTesting(!readOnly)
             }
             Spacer()
             Menu {
@@ -338,6 +358,8 @@ struct PhotoViewer: View {
             .buttonBorderShape(.circle)
             .tint(.primary)
             .accessibilityLabel("More")
+            .opacity(readOnly ? 0 : 1)
+            .disabled(readOnly)
         }
         .padding(.horizontal)
     }
@@ -405,7 +427,7 @@ struct PhotoViewer: View {
     private var bottomBar: some View {
         HStack {
             circle("square.and.arrow.up", "Share") { share() }
-                .disabled(preparingShare)
+                .disabled(exporter.progress != nil)
             Spacer()
             HStack(spacing: 34) {
                 Button("Favorite", systemImage: item?.isFavorite == true ? "heart.fill" : "heart") {
@@ -521,12 +543,7 @@ struct PhotoViewer: View {
 
     private func share() {
         guard let item else { return }
-        preparingShare = true
-        Task {
-            do { shared = SharedFile(url: try await PhotoDetails.exportFile(of: item, client: client)) }
-            catch { self.error = error.localizedDescription }
-            preparingShare = false
-        }
+        exporter.share([item], client: client)
     }
 }
 

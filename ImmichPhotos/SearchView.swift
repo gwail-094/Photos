@@ -266,6 +266,14 @@ struct SearchView: View {
         }
 
         var body: some View {
+            if case .collection(let collection) = place, collection.kind == .album {
+                AlbumPage(store: store, client: client, album: collection) {}
+            } else {
+                page
+            }
+        }
+
+        private var page: some View {
             Group {
                 if case .collection = place, members == nil {
                     ProgressView()
@@ -302,6 +310,7 @@ struct ResultFilters: CustomStringConvertible {
     var screenshots = true
     var columns = 3
     var aspectGrid = false
+    var largeCover = true
 
     var description: String {
         "\(source)-\(sort)-\(categories.map(\.rawValue).sorted())-\(screenshots)"

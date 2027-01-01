@@ -4,6 +4,9 @@ import SwiftUI
 struct AlbumMenu: ViewModifier {
     let store: LibraryStore
     let card: CollectionsData.Card
+    let cover: LibraryItem?
+    /// Goes to the album.
+    let open: () -> Void
     /// Reads the albums again.
     let changed: () async -> Void
 
@@ -29,13 +32,16 @@ struct AlbumMenu: ViewModifier {
                 Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
                     withAnimation { storedPinned = Pins.toggled(key, in: storedPinned) }
                 }
+            } preview: {
+                AlbumTile(card: card, item: cover, client: store.client, side: 280)
+                    .background { TapOpens(action: open) }
             }
             .confirmationDialog("Delete “\(card.collection.name)” from Immich? The photos stay in your library.",
                                 isPresented: $deleting, titleVisibility: .visible) {
                 Button("Delete Album", role: .destructive) { delete() }
             }
             .sheet(isPresented: $editing) {
-                AlbumEditor(store: store, album: card.collection, changed: changed)
+                AlbumEditor(store: store, album: card.collection, cover: cover) { _ in await changed() }
             }
             .sheet(isPresented: $adding) {
                 AlbumPhotoPicker(store: store, album: card.collection, changed: changed)
@@ -58,79 +64,173 @@ struct AlbumMenu: ViewModifier {
     }
 }
 
-/// A grid in which photos are ticked.
-private struct TickGrid: View {
+/// A grid in which photos are ticked: by tapping, or by holding and dragging over several.
+private struct PickGrid: View {
     let items: [LibraryItem]
     let client: ImmichClient
     @Binding var ticked: Set<String>
-    let symbol: String
-    let tint: Color
+
+    @State private var position = ScrollPosition()
+    @State private var scrolled: CGFloat = 0
+    @State private var gridFrame = CGRect.zero
+    @State private var area = CGRect.zero
+    @State private var drag: Drag?
+    @State private var autoScroll: Task<Void, Never>?
+
+    private struct Drag {
+        let anchor: Int
+        let before: Set<String>
+        /// Starting on a ticked photo unticks the ones dragged over.
+        let removing: Bool
+        var finger: CGPoint
+    }
 
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
-            ForEach(items) { item in
-                Thumbnail(item: item, client: client, pixels: 400)
-                    .overlay(alignment: .bottomTrailing) {
-                        if ticked.contains(item.id) {
-                            Image(systemName: symbol)
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(.white, tint)
-                                .font(.title3)
-                                .padding(6)
+        ScrollView {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
+                ForEach(items) { item in
+                    Thumbnail(item: item, client: client, pixels: 400)
+                        .overlay { if ticked.contains(item.id) { Color.white.opacity(0.25) } }
+                        .overlay(alignment: .bottomTrailing) {
+                            if ticked.contains(item.id) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, .blue)
+                                    .font(.title3)
+                                    .padding(6)
+                            }
                         }
-                    }
-                    .onTapGesture {
-                        if ticked.remove(item.id) == nil { ticked.insert(item.id) }
-                    }
-                    .accessibilityAddTraits(ticked.contains(item.id) ? [.isButton, .isSelected] : .isButton)
+                        .onTapGesture {
+                            if ticked.remove(item.id) == nil { ticked.insert(item.id) }
+                        }
+                        .accessibilityAddTraits(ticked.contains(item.id) ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { gridFrame = $0 }
+            .gesture(HoldAndDrag(isEnabled: true, changed: dragged, ended: endDrag))
+        }
+        .scrollPosition($position)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area = $0 }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { scrolled = $1 }
+    }
+
+    private func index(at point: CGPoint) -> Int? {
+        guard !items.isEmpty, gridFrame.width > 0 else { return nil }
+        let side = (gridFrame.width + 2) / 3
+        let column = min(max(Int((point.x - gridFrame.minX) / side), 0), 2)
+        let row = max(Int((point.y - gridFrame.minY) / side), 0)
+        return min(row * 3 + column, items.count - 1)
+    }
+
+    private func dragged(to point: CGPoint) {
+        if drag == nil {
+            guard let start = index(at: point) else { return }
+            drag = Drag(anchor: start, before: ticked, removing: ticked.contains(items[start].id), finger: point)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            startAutoScroll()
+        }
+        drag?.finger = point
+        update()
+    }
+
+    private func update() {
+        guard let drag, let end = index(at: drag.finger) else { return }
+        let range = items[min(drag.anchor, end)...max(drag.anchor, end)].map(\.id)
+        ticked = drag.removing ? drag.before.subtracting(range) : drag.before.union(range)
+    }
+
+    /// Scrolls while the finger rests near the top or bottom of the sheet.
+    private func startAutoScroll() {
+        autoScroll?.cancel()
+        autoScroll = Task {
+            while !Task.isCancelled, let finger = drag?.finger {
+                let speed = finger.y < area.minY + 90 ? (finger.y - area.minY - 90) / 8
+                    : max(finger.y - (area.maxY - 90), 0) / 8
+                if speed != 0 {
+                    position.scrollTo(y: max(scrolled + speed, 0))
+                    update()
+                }
+                try? await Task.sleep(for: .milliseconds(16))
             }
         }
     }
+
+    private func endDrag() {
+        autoScroll?.cancel()
+        if drag != nil { position = ScrollPosition() }
+        drag = nil
+    }
 }
 
-private struct AlbumEditor: View {
+struct AlbumEditor: View {
     let store: LibraryStore
     let album: SearchCollection
-    let changed: () async -> Void
+    var cover: LibraryItem?
+    let changed: (_ name: String) async -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
-    @State private var members: [LibraryItem] = []
-    @State private var removing = Set<String>()
+    @State private var picture: LibraryItem?
+    @State private var adding = false
     @State private var saving = false
     @State private var error: String?
+
+    private var title: String { name.trimmingCharacters(in: .whitespaces) }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    TextField("Title", text: $name)
-                        .font(.title3.weight(.semibold))
-                        .padding(14)
-                        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 14))
-                        .padding(.horizontal)
-                    if !members.isEmpty {
-                        Text("Tap photos to take them out of the album.")
-                            .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
+                VStack(spacing: 12) {
+                    Color(.secondarySystemBackground)
+                        .frame(width: 190, height: 190)
+                        .overlay {
+                            if let picture {
+                                Thumbnail(item: picture, client: store.client, pixels: 600)
+                            } else {
+                                Image(systemName: "photo.on.rectangle").font(.largeTitle).foregroundStyle(.tertiary)
+                            }
+                        }
+                        .clipShape(.rect(cornerRadius: 20))
+                    Button("Add Photos") { adding = true }
+                        .font(.footnote.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                    HStack {
+                        TextField("Album Name", text: $name)
+                            .fontWeight(.semibold)
+                        if !name.isEmpty {
+                            Button("Clear", systemImage: "xmark.circle.fill") { name = "" }
+                                .labelStyle(.iconOnly)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    TickGrid(items: members, client: store.client, ticked: $removing,
-                             symbol: "minus.circle.fill", tint: .red)
+                    .padding(16)
+                    .background(Color(.secondarySystemBackground), in: .capsule)
+                    .padding(.horizontal)
+                    .padding(.top, 16)
                     if let error { Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal) }
                 }
                 .padding(.top, 8)
             }
-            .navigationTitle("Edit Album")
-            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { save() }.disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", systemImage: "xmark") { dismiss() }
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", systemImage: "checkmark") { save() }.disabled(saving || title.isEmpty)
+                }
+            }
+            .sheet(isPresented: $adding) {
+                AlbumPhotoPicker(store: store, album: album) { await changed(title) }
             }
             .task {
                 name = album.name
-                let ids = await SearchModel.members(of: album, store: store)
-                members = store.items.filter { ids.contains($0.id) }
+                if let cover {
+                    picture = cover
+                } else {
+                    let ids = await SearchModel.members(of: album, store: store)
+                    picture = store.items.last { ids.contains($0.id) }
+                }
             }
         }
     }
@@ -139,10 +239,8 @@ private struct AlbumEditor: View {
         saving = true
         Task {
             do {
-                let title = name.trimmingCharacters(in: .whitespaces)
                 if title != album.name { try await store.rename(album, to: title) }
-                try await store.change(album, adding: false, members.filter { removing.contains($0.id) })
-                await changed()
+                await changed(title)
                 dismiss()
             } catch {
                 self.error = error.localizedDescription
@@ -152,7 +250,7 @@ private struct AlbumEditor: View {
     }
 }
 
-private struct AlbumPhotoPicker: View {
+struct AlbumPhotoPicker: View {
     let store: LibraryStore
     let album: SearchCollection
     let changed: () async -> Void
@@ -165,26 +263,27 @@ private struct AlbumPhotoPicker: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                if let error { Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal) }
-                TickGrid(items: choices, client: store.client, ticked: $ticked,
-                         symbol: "checkmark.circle.fill", tint: .blue)
-            }
-            .navigationTitle(ticked.isEmpty ? "Add Photos" : "\(ticked.count) Selected")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") { save() }.disabled(saving || ticked.isEmpty)
+            PickGrid(items: choices, client: store.client, ticked: $ticked)
+                .safeAreaInset(edge: .top) {
+                    if let error { Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal) }
                 }
-            }
-            .task {
-                let there = await SearchModel.members(of: album, store: store)
-                // Newest first. Each kind of album only takes its own photos.
-                choices = store.items.reversed().filter {
-                    !there.contains($0.id) && (album.onDevice ? $0.isOnDevice : $0.immichID != nil)
+                .navigationTitle(ticked.isEmpty ? "Add Photos" : "\(ticked.count) Selected")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel", systemImage: "xmark") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Add", systemImage: "checkmark") { save() }.disabled(saving || ticked.isEmpty)
+                    }
                 }
-            }
+                .task {
+                    let there = await SearchModel.members(of: album, store: store)
+                    // Newest first. Each kind of album only takes its own photos.
+                    choices = store.items.reversed().filter {
+                        !there.contains($0.id) && (album.onDevice ? $0.isOnDevice : $0.immichID != nil)
+                    }
+                }
         }
     }
 

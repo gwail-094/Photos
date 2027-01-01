@@ -334,11 +334,19 @@ struct InfoPanel: View {
 
     @ViewBuilder private var picture: some View {
         // The viewer's picture is already sharp, so nothing changes as it starts to move.
-        if let image = image ?? Sharp.picture(item.id) {
-            Color.clear.overlay { Image(uiImage: image).resizable().scaledToFill() }.contentShape(.rect)
-        } else {
-            Color.clear
-        }
+        // A large one can take a few frames to draw, so the small one sits underneath from the first.
+        Color.clear
+            .overlay {
+                if let small = Thumbnail.cached(item.id) {
+                    Image(uiImage: small).resizable().scaledToFill()
+                }
+            }
+            .overlay {
+                if let image = image ?? Sharp.picture(item.id) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                }
+            }
+            .contentShape(.rect)
     }
 
     private var cards: some View {
