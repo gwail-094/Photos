@@ -126,9 +126,12 @@ struct CollectionPage: View {
     @State private var putAway: [LibraryItem]?
     @State private var problem: String?
     @State private var opened: Opened?
-    @Namespace private var zoom
+    /// Where each thumbnail of the put-away grid is, for the viewer to fly from and back to.
+    @State private var frames = Frames()
+    @State private var lifted: String?
 
     private struct Opened: Identifiable { let id: String }
+    private final class Frames { var byID: [String: CGRect] = [:] }
 
     static func items(for place: CollectionPlace, in all: [LibraryItem], store: LibraryStore) -> [LibraryItem] {
         let calendar = Calendar.current
@@ -187,11 +190,13 @@ struct CollectionPage: View {
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
                         ForEach(shown()) { item in
-                            Button { opened = Opened(id: item.id) } label: {
+                            Button { instantly { opened = Opened(id: item.id) } } label: {
                                 Thumbnail(item: item, client: client, pixels: 400)
                             }
                             .buttonStyle(.plain)
-                            .matchedTransitionSource(id: item.id, in: zoom)
+                            .opacity(lifted == item.id ? 0 : 1)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.byID[item.id] = $0 }
+                            .onDisappear { frames.byID[item.id] = nil }
                         }
                     }
                 }
@@ -216,11 +221,15 @@ struct CollectionPage: View {
         .toolbarVisibility(.hidden, for: .navigationBar)
         .background(SwipeBack())
         .fullScreenCover(item: $opened) { first in
-            PhotoViewer(store: store, client: client, start: first.id, source: shown, readOnly: true) { _ in
+            PhotoViewer(store: store, client: client, start: first.id, source: shown, readOnly: true) { id in
+                lifted = id
             } onClose: {
-                opened = nil
+                instantly { opened = nil }
+            } cellFrame: {
+                frames.byID[$0]
+            } onLanded: {
+                lifted = nil
             }
-            .navigationTransition(.zoom(sourceID: first.id, in: zoom))
         }
         .task {
             if case .group(let collection) = place {

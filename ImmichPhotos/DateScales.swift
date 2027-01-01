@@ -43,50 +43,37 @@ struct DateScales: View {
     let client: ImmichClient
     /// The date at the top of the grid, or nil when it is at the newest photo.
     let gridDate: () -> Date?
-    /// Where a photo is on screen in the grid, if it is.
-    let cell: (String) -> CGRect?
     let reveal: (String) -> Void
 
     @State private var months: [DateGroup] = []
     @State private var years: [DateGroup] = []
     @State private var monthsShown = 0.0
     @State private var yearsShown = 0.0
+    /// Solid while Years or Months is up, so the grid never shows through a change between them.
+    @State private var backdrop = 0.0
+    /// How large each view is on its way in or out.
+    @State private var sizes: [LibraryScale: CGFloat] = [:]
     @State private var mounted: Set<LibraryScale> = []
     /// The card tapped, which decides where to go.
     @State private var tapped: DateGroup?
     /// The group each view was opened on.
     @State private var focus: [LibraryScale: Int] = [:]
     @State private var entered: Int?
-    @State private var flight: Flying?
-    @State private var progress = 0.0
     @State private var run = 0
-    /// How far the view coming in still is from its size, when no picture flies to it.
-    @State private var pop = 0.0
     @State private var cards = Cards()
 
     private final class Cards { var frames: [LibraryScale: [Int: CGRect]] = [:] }
 
-    private struct Flying {
-        let id: String
-        let image: UIImage
-        let from: CGRect
-        let to: CGRect
-        let corners: (CGFloat, CGFloat)
-    }
-
-    static let animation = Animation.smooth(duration: 0.42)
+    static let animation = Animation.smooth(duration: 0.3)
 
     var body: some View {
         ZStack {
+            Color(.systemBackground).ignoresSafeArea().opacity(backdrop)
             if mounted.contains(.months) {
-                layer(.months).scaleEffect(scale == .months ? 1 + pop * 0.08 : 1).opacity(monthsShown)
+                layer(.months).opacity(monthsShown)
             }
             if mounted.contains(.years) {
-                layer(.years).scaleEffect(scale == .years ? 1 - pop * 0.08 : 1).opacity(yearsShown)
-            }
-            if let flight {
-                FlyingPicture(image: flight.image, from: flight.from, to: flight.to,
-                              corners: flight.corners, progress: progress)
+                layer(.years).opacity(yearsShown)
             }
         }
         .allowsHitTesting(scale != .all)
@@ -117,7 +104,7 @@ struct DateScales: View {
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.top, for: .alignment)
             .scrollEdgeEffectStyle(.soft, for: .all)
-            .background(Color(.systemBackground).ignoresSafeArea())
+            .scaleEffect(sizes[which] ?? 1)
             .onAppear {
                 guard let id = focus[which] else { return }
                 proxy.scrollTo(id, anchor: .center)
@@ -148,8 +135,6 @@ struct DateScales: View {
                     .padding(14)
                 }
                 .clipShape(.rect(cornerRadius: 14))
-                // The flying picture stands in for it.
-                .opacity(flight?.id == group.key.id ? 0 : 1)
         }
         .buttonStyle(.plain)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
@@ -170,15 +155,15 @@ struct DateScales: View {
         return (which == .months ? months : years).first { $0.id == id }
     }
 
+    /// A short cross-fade with a slight zoom: in when going from years towards photos, out on the way back.
     private func move(from old: LibraryScale, to new: LibraryScale) async {
         run += 1
         let this = run
-        flight = nil
         let chosen = tapped
         tapped = nil
         if old == .all { group() }
 
-        // The card being left, and the one on the other side that it turns into.
+        // The card being left, and the one on the other side to be at.
         var source: DateGroup?
         var target: DateGroup?
         switch (old, new) {
@@ -196,72 +181,29 @@ struct DateScales: View {
             source = chosen ?? central(old)
         }
 
+        let deeper = LibraryScale.allCases.firstIndex(of: new)! > LibraryScale.allCases.firstIndex(of: old)!
         if new != .all {
             focus[new] = target?.id
             mounted.insert(new)
+            sizes[new] = deeper ? 0.94 : 1.06
         } else if let source, chosen != nil || source.id != entered {
             reveal(source.firstID)
         }
         if old == .all { entered = target?.id }
-        // Let the new side be laid out, so that there is somewhere to fly to.
-        try? await Task.sleep(for: .milliseconds(new == .all ? 90 : 60))
+        // Let the new side be laid out and scrolled to its place first.
+        try? await Task.sleep(for: .milliseconds(new == .all ? 90 : 40))
         guard this == run else { return }
 
-        let picture = (source ?? target)?.key
-        let from = old == .all ? picture.flatMap { cell($0.id) } : source.flatMap { cards.frames[old]?[$0.id] }
-        let to = new == .all ? picture.flatMap { cell($0.id) } : target.flatMap { cards.frames[new]?[$0.id] }
-        progress = 0
-        pop = 0
-        if let picture, let from, let to, let image = Thumbnail.cached(picture.id) {
-            flight = Flying(id: picture.id, image: image, from: from, to: to,
-                            corners: (old == .all ? 0 : 14, new == .all ? 0 : 14))
-            // One frame for it to appear where it starts.
-        } else if new != .all {
-            pop = 1
-        }
-        try? await Task.sleep(for: .milliseconds(16))
-        guard this == run else { return }
         withAnimation(Self.animation) {
-            progress = 1
-            pop = 0
+            if new != .all { sizes[new] = 1 }
+            if old != .all { sizes[old] = deeper ? 1.06 : 0.94 }
             monthsShown = new == .months ? 1 : 0
             yearsShown = new == .years ? 1 : 0
+            backdrop = new == .all ? 0 : 1
         } completion: {
             guard this == run else { return }
-            flight = nil
             mounted = new == .all ? [] : [new]
             if new == .all { cards.frames = [:] }
         }
-    }
-}
-
-/// A picture on its way between the grid and a card, or between two cards.
-private struct FlyingPicture: View, Animatable {
-    let image: UIImage
-    let from: CGRect
-    let to: CGRect
-    let corners: (CGFloat, CGFloat)
-    var progress: Double
-
-    var animatableData: Double {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    private func between(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * CGFloat(progress) }
-
-    var body: some View {
-        GeometryReader { proxy in
-            let origin = proxy.frame(in: .global).origin
-            let width = between(from.width, to.width)
-            let height = between(from.height, to.height)
-            Color.clear
-                .frame(width: width, height: height)
-                .overlay { Image(uiImage: image).resizable().scaledToFill() }
-                .clipShape(.rect(cornerRadius: between(corners.0, corners.1)))
-                .position(x: between(from.midX, to.midX) - origin.x, y: between(from.midY, to.midY) - origin.y)
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
     }
 }

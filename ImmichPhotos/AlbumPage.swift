@@ -74,7 +74,7 @@ struct AlbumPage: View {
                         source: { first.ids.map { ids in shown().filter { ids.contains($0.id) } } ?? shown() },
                         playing: true) { _ in
             } onClose: {
-                opened = nil
+                instantly { opened = nil }
             }
         }
         .sharing(exporter)
@@ -109,7 +109,7 @@ struct AlbumPage: View {
 
     private var cover: some View {
         AlbumCover(items: shown(), client: client, title: name, count: countText, aspectGrid: $filters.aspectGrid) {
-            if let first = shown().first { opened = Opened(id: first.id) }
+            if let first = shown().first { instantly { opened = Opened(id: first.id) } }
         }
     }
 
@@ -172,7 +172,7 @@ struct AlbumPage: View {
             Section {
                 Button("Add Photos", systemImage: "plus") { adding = true }
                 Button("Start Slideshow", systemImage: "play.rectangle") {
-                    if let first = shown().first { opened = Opened(id: first.id) }
+                    if let first = shown().first { instantly { opened = Opened(id: first.id) } }
                 }
                 .disabled(shown().isEmpty)
                 Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {

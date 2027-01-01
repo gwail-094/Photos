@@ -11,6 +11,18 @@ struct PhotoViewer: View {
     /// Tells the grid which photo is open, scrolling to it if needed.
     let onShowing: (String) -> Void
     let onClose: () -> Void
+    /// Where an item's thumbnail is on screen, if it is, for the photo to fly from and back to.
+    var cellFrame: (String) -> CGRect? = { _ in nil }
+    /// The photo has arrived back on its thumbnail.
+    var onLanded: () -> Void = {}
+    @State private var flight = Flight()
+    /// The photo has arrived and the pager shows it.
+    @State private var landed = false
+    /// How much of the viewer is there, from 0 over the grid to 1.
+    @State private var progress = 0.0
+    /// A pull down to close, while the finger is on the screen.
+    @State private var pull: CGSize?
+    @State private var closing = false
     @State private var motion = InfoMotion()
     @State private var playback = Playback()
     /// True while a finger is pulling the details up.
@@ -45,7 +57,10 @@ struct PhotoViewer: View {
 
     init(store: LibraryStore, client: ImmichClient, start: String, source: (() -> [LibraryItem])? = nil,
          readOnly: Bool = false, playing: Bool = false,
-         onShowing: @escaping (String) -> Void, onClose: @escaping () -> Void) {
+         onShowing: @escaping (String) -> Void, onClose: @escaping () -> Void,
+         cellFrame: @escaping (String) -> CGRect? = { _ in nil }, onLanded: @escaping () -> Void = {}) {
+        self.cellFrame = cellFrame
+        self.onLanded = onLanded
         self.readOnly = readOnly
         _slideshow = State(initialValue: playing)
         _chromeHidden = State(initialValue: playing)
@@ -63,13 +78,15 @@ struct PhotoViewer: View {
     var body: some View {
         let items = list
         pager(items)
+            .scrollDisabled(pull != nil)
+            .scaleEffect(pullScale)
+            .offset(pull ?? .zero)
             // While the details are up, they show the photo themselves.
-            .opacity(showInfo ? 0 : 1)
+            .opacity(landed && !closing && !showInfo ? 1 : 0)
+            .animation(nil, value: landed)
             .animation(nil, value: showInfo)
             .gesture(pullUp)
             .gesture(pullDown)
-            // Pulling down closes, except where that drag means something else.
-            .interactiveDismissDisabled(showInfo || zoomed || editing != nil)
             .background { measure }
             .overlay {
                 if showInfo, let item {
@@ -96,7 +113,7 @@ struct PhotoViewer: View {
             .ignoresSafeArea()
             .safeAreaInset(edge: .top) {
                 if !chromeHidden {
-                    topBar.modifier(Away(when: showInfo && !infoClosing))
+                    topBar.opacity(chromeOpacity).modifier(Away(when: showInfo && !infoClosing))
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -120,13 +137,19 @@ struct PhotoViewer: View {
                                 .opacity(playback.scrubbing ? 0 : 1)
                         }
                     }
+                    .opacity(chromeOpacity)
                 }
             }
+            // Fading this, not the whole screen, leaves the grid visible behind the photo.
             .background {
-                (chromeHidden ? Color.black : Color(.systemBackground)).ignoresSafeArea()
+                (chromeHidden ? Color.black : Color(.systemBackground))
+                    .opacity(progress * pullFade)
+                    .ignoresSafeArea()
             }
+            .allowsHitTesting(!closing)
+            .presentationBackground(.clear)
             .overlay(alignment: .bottomTrailing) {
-                if !chromeHidden && !typing && !readOnly { trash.opacity(playback.scrubbing ? 0 : 1) }
+                if !chromeHidden && !typing && !readOnly { trash.opacity(playback.scrubbing ? 0 : chromeOpacity) }
             }
             .overlay {
                 if let editing {
@@ -231,17 +254,85 @@ struct PhotoViewer: View {
     private var measure: some View {
         GeometryReader { proxy in
             Color.clear
-                .onAppear { screen = proxy.size }
+                .onAppear {
+                    screen = proxy.size
+                    open()
+                }
                 .onChange(of: proxy.size) { _, size in screen = size }
         }
         .ignoresSafeArea()
     }
 
+    private static let fading = Animation.smooth(duration: Flight.duration)
+
+    private var pullScale: CGFloat { max(1 - max(pull?.height ?? 0, 0) / max(screen.height, 1), 0.5) }
+    private var pullFade: Double { max(1 - max(pull?.height ?? 0, 0) * 1.5 / max(screen.height, 1), 0) }
+    private var chromeOpacity: Double { progress * (pull == nil ? 1 : max(pullFade * 2 - 1, 0)) }
+
+    /// The shape of the picture in hand, which an edit can have changed.
+    private func shape(_ image: UIImage?) -> CGFloat {
+        if let image, image.size.height > 0 { image.size.width / image.size.height } else { item?.aspect ?? 1 }
+    }
+
+    private func open() {
+        guard progress == 0, !closing else { return }
+        onShowing(current)
+        // In a short list the pager can come up on its first page. It is hidden until the
+        // photo lands, so ask again once it has been laid out.
+        Task {
+            pagerID = nil
+            await Task.yield()
+            pagerID = current
+        }
+        // Without a thumbnail to fly from, or a picture to fly, just fade in.
+        guard let from = cellFrame(current), let picture = Sharp.picture(current) else {
+            landed = true
+            withAnimation(Self.fading) { progress = 1 }
+            return
+        }
+        flight.lift(picture, at: from, radius: 0)
+        let aspect = shape(picture)
+        flight.fly(to: restingFrame(aspect: aspect), radius: corner(for: aspect)) {
+            guard !closing else { return }
+            landed = true
+            flight.land()
+        }
+        withAnimation(Self.fading) { progress = 1 }
+    }
+
     private func close() {
+        guard !closing else { return }
+        closing = true
         showInfo = false
         playback.pause()
-        onShowing(current)
-        onClose()
+        let picture = Sharp.picture(current)
+        // Start from wherever the photo is now, including a pull or a flight still under way.
+        if !flight.isUp || landed {
+            let rest = restingFrame(aspect: shape(picture))
+            let size = CGSize(width: rest.width * pullScale, height: rest.height * pullScale)
+            let move = pull ?? .zero
+            let center = CGPoint(x: screen.width / 2 + (rest.midX - screen.width / 2) * pullScale + move.width,
+                                 y: screen.height / 2 + (rest.midY - screen.height / 2) * pullScale + move.height)
+            flight.lift(picture, at: CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                                            width: size.width, height: size.height),
+                        radius: corner(for: shape(picture)) * pullScale)
+        }
+        onShowing(current)  // brings its thumbnail on screen if you swiped far
+        progress *= pullFade
+        pull = nil
+        Task {
+            // A cell just scrolled to needs a moment to report where it is.
+            if cellFrame(current) == nil { try? await Task.sleep(for: .milliseconds(50)) }
+            let target = cellFrame(current)
+            withAnimation(Self.fading) { progress = 0 } completion: { onClose() }
+            let middle = CGRect(x: screen.width / 2 - 40, y: screen.height / 2 - 40, width: 80, height: 80)
+            if target == nil { flight.land(fading: 0.2) }
+            flight.fly(to: target ?? middle, radius: 0) {
+                onLanded()
+                // The thumbnail is back underneath before this one goes.
+                flight.land(fading: 0.05)
+            }
+        }
     }
 
     private func openInfo() {
@@ -250,13 +341,13 @@ struct PhotoViewer: View {
         showInfo = true
     }
 
-    /// Pull the photo up for its details. Pulling down is the zoom transition's own gesture.
+    /// Pull the photo up for its details.
     private var pullUp: VerticalPull {
         VerticalPull(isEnabled: !readOnly && (raising || (!zoomed && !showInfo))) {
             raising = true
             openInfo()
-        } moved: { distance in
-            if raising { motion.progress = min(max(distance / 320, 0), 1) }
+        } moved: { move in
+            if raising { motion.progress = min(max(-move.height / 320, 0), 1) }
         } ended: { end in
             guard raising else { return }
             raising = false
@@ -268,13 +359,19 @@ struct PhotoViewer: View {
         }
     }
 
-    /// The zoom transition's pull to close doesn't respond over the Search tab, so there
-    /// this closes on release instead.
+    /// Pull the photo down to close: it shrinks and follows the finger.
     private var pullDown: VerticalPull {
-        VerticalPull(up: false, isEnabled: source != nil && !zoomed && !showInfo && editing == nil) {
-        } moved: { _ in
+        VerticalPull(up: false, isEnabled: pull != nil || (!zoomed && !showInfo && editing == nil && !closing)) {
+            pull = .zero
+        } moved: { move in
+            if pull != nil { pull = move }
         } ended: { end in
-            if let end, end.distance > 120 || end.speed > 600 { close() }
+            guard pull != nil else { return }
+            if let end, end.speed > 500 || (end.distance > screen.height * 0.18 && end.speed > -100) {
+                close()
+            } else {
+                withAnimation(Self.fading) { pull = nil }
+            }
         }
     }
 

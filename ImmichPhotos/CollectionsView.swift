@@ -79,7 +79,7 @@ struct CollectionsView: View {
             PhotoViewer(store: store, client: client, start: first.id,
                         source: { CollectionPage.items(for: .featured, in: store.items, store: store) }) { _ in
             } onClose: {
-                opened = nil
+                instantly { opened = nil }
             }
         }
         .sharing(exporter)
@@ -560,7 +560,7 @@ struct CollectionsView: View {
                     }
                     .buttonStyle(.plain)
                     .contextMenu { featuredMenu(item) } preview: {
-                        ItemPreview(item: item, client: client, tallest: 230) { opened = Opened(id: item.id) }
+                        ItemPreview(item: item, client: client, tallest: 230) { instantly { opened = Opened(id: item.id) } }
                     }
                 }
             }

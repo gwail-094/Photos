@@ -1,13 +1,12 @@
 import SwiftUI
 
-/// A drag that starts in one vertical direction. A SwiftUI drag gesture would take both, and
-/// downward ones belong to the zoom transition for closing.
+/// A drag that starts in one vertical direction, leaving sideways swipes to the pager.
 struct VerticalPull: UIGestureRecognizerRepresentable {
     var up = true
     var isEnabled: Bool
     let began: () -> Void
-    /// How far the finger has moved that way.
-    let moved: (CGFloat) -> Void
+    /// How far the finger is from where it went down.
+    let moved: (CGSize) -> Void
     /// The distance and speed at the end, or nil if the system took the touch away.
     let ended: ((distance: CGFloat, speed: CGFloat)?) -> Void
 
@@ -26,12 +25,13 @@ struct VerticalPull: UIGestureRecognizerRepresentable {
 
     func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
         let sign = context.coordinator.sign
-        let distance = sign * pan.translation(in: nil).y
+        let move = pan.translation(in: nil)
+        let distance = sign * move.y
         switch pan.state {
         case .began:
             began()
-            moved(distance)
-        case .changed: moved(distance)
+            moved(CGSize(width: move.x, height: move.y))
+        case .changed: moved(CGSize(width: move.x, height: move.y))
         case .ended: ended((distance, sign * pan.velocity(in: nil).y))
         case .cancelled, .failed: ended(nil)
         default: break
