@@ -335,12 +335,22 @@ struct ResultsTitle: View {
     let items: () -> [LibraryItem]
     let hasResults: Bool
     var back: (() -> Void)?
+    var subtitle: String?
+    /// A menu for the selection, shown beside the title instead of "Select All".
+    var actions: (() -> AnyView)?
 
     var body: some View {
         HStack {
             if selecting {
-                SelectAllButton(ids: items().map(\.id), selected: $selected)
-                Spacer()
+                if let actions {
+                    if let back { backButton(back) }
+                    titleBlock
+                    Spacer()
+                    actions()
+                } else {
+                    SelectAllButton(ids: items().map(\.id), selected: $selected)
+                    Spacer()
+                }
                 Button { selecting = false; selected = [] } label: {
                     Image(systemName: "xmark").frame(width: 30, height: 30)
                 }
@@ -348,18 +358,15 @@ struct ResultsTitle: View {
                 .buttonBorderShape(.circle)
                 .accessibilityLabel("Cancel")
             } else {
-                if let back {
-                    Button(action: back) { Image(systemName: "chevron.backward").frame(width: 30, height: 30) }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
-                        .accessibilityLabel("Back")
-                }
-                Text(title).font(back == nil ? .largeTitle.bold() : .title2.bold()).lineLimit(1)
+                if let back { backButton(back) }
+                titleBlock
                 Spacer()
                 if hasResults || !filters.categories.isEmpty || filters.source != .all {
                     FilterMenu(categories: $filters.categories, sort: $filters.sort, source: $filters.source,
                                screenshots: $filters.screenshots, columnCount: $filters.columns,
-                               aspectGrid: $filters.aspectGrid, steps: [1, 3, 5, 7], idleSymbol: "ellipsis",
+                               aspectGrid: $filters.aspectGrid, steps: [1, 3, 5, 7],
+                               // Beside a menu of actions, the dots would be taken for it.
+                               idleSymbol: actions == nil ? "ellipsis" : "line.3.horizontal.decrease",
                                zoom: { step in
                                    let steps = [1, 3, 5, 7]
                                    let at = steps.firstIndex(of: filters.columns) ?? 1
@@ -375,6 +382,23 @@ struct ResultsTitle: View {
         .frame(minHeight: 44)
         .onChange(of: filters.categories) { _, categories in
             if categories.contains(.notInAlbum) { Task { await store.prepare() } }
+        }
+    }
+
+    private func backButton(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: "chevron.backward").frame(width: 30, height: 30) }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .accessibilityLabel("Back")
+    }
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(back == nil ? .largeTitle.bold() : .title2.bold()).lineLimit(1)
+                .minimumScaleFactor(0.7)
+            if let subtitle {
+                Text(subtitle).font(.caption.weight(.semibold)).foregroundStyle(.secondary).monospacedDigit()
+            }
         }
     }
 }

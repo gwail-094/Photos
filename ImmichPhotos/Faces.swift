@@ -32,16 +32,21 @@ struct FaceCircles: View {
     var body: some View {
         HStack(spacing: 6) {
             ForEach(people) { person in
-                Menu {
-                    menu(person)
-                } label: {
-                    Face(person: person.id, client: client)
-                        .frame(width: 36, height: 36)
-                        .clipShape(.circle)
-                        .overlay { Circle().stroke(.white, lineWidth: 1.5) }
-                        .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
-                }
-                .accessibilityLabel(person.name.isEmpty ? "Unnamed person" : person.name)
+                Face(person: person.id, client: client)
+                    .frame(width: 36, height: 36)
+                    .clipShape(.circle)
+                    .overlay { Circle().stroke(.white, lineWidth: 1.5) }
+                    .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
+                    // The menu grows out of what it is opened from, taking its shadow apart,
+                    // so it opens from a clear circle on top and the face stays as it is.
+                    .overlay {
+                        Menu {
+                            menu(person)
+                        } label: {
+                            Color.clear.frame(width: 36, height: 36).contentShape(.circle)
+                        }
+                        .accessibilityLabel(person.name.isEmpty ? "Unnamed person" : person.name)
+                    }
             }
         }
         .task(id: "\(item.id) \(FaceChanges.shared.count)") {

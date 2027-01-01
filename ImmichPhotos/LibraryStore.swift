@@ -244,6 +244,16 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         await merge()
     }
 
+    /// Deletes photos that are already in Immich's trash, in one request. There is no way back.
+    func deleteForGood(_ many: [LibraryItem]) async throws {
+        let ids = many.compactMap(\.immichID)
+        guard !ids.isEmpty else { return }
+        try await client.deleteForGood(ids: ids)
+        let gone = Set(ids)
+        trashedAssets.removeAll { gone.contains($0.id) }
+        await merge()
+    }
+
     /// Takes photos back out of Immich's trash.
     func recover(_ many: [LibraryItem]) async throws {
         let ids = many.compactMap(\.immichID)

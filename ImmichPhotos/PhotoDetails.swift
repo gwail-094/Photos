@@ -243,9 +243,15 @@ struct InfoPanel: View {
                         // The faces sit in the photo's corner, once it has arrived.
                         .overlay(alignment: .bottomLeading) {
                             FaceCircles(item: item, store: store)
+                                // Its place is there before the faces are, and one that loads
+                                // mid-slide then travels with the photo.
+                                .frame(height: 36)
+                                .geometryGroup()
                                 .padding(.leading, max(resting.minX, 0) + 12)
                                 .padding(.bottom, 10)
-                                .opacity(max(way * 3 - 2, 0))
+                                // In the photo's corner all the way there and back.
+                                .offset(y: (min(resting.maxY, proxy.size.height) - shown) * (1 - way))
+                                .opacity(way)
                         }
                         .zIndex(1)
                     cards

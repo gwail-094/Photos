@@ -322,6 +322,8 @@ struct ShowSelectedButton: View {
     let client: ImmichClient
     let items: [LibraryItem]
     @Binding var selected: Set<String>
+    /// What to say instead of "Show Selected".
+    var title: String?
 
     @State private var shown: Shown?
 
@@ -329,7 +331,7 @@ struct ShowSelectedButton: View {
 
     var body: some View {
         Button { shown = Shown(items: items) } label: {
-            Text(items.isEmpty ? "Select Items" : "Show Selected (\(items.count))")
+            Text(items.isEmpty ? "Select Items" : title ?? "Show Selected (\(items.count))")
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
                 .frame(height: 30)

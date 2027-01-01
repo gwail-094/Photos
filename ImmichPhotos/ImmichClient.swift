@@ -417,6 +417,10 @@ struct ImmichClient {
         try await send("DELETE", "assets", ["ids": [id], "force": true])
     }
 
+    func deleteForGood(ids: [String]) async throws {
+        try await send("DELETE", "assets", ["ids": ids, "force": true])
+    }
+
     func restore(ids: [String]) async throws {
         try await send("POST", "trash/restore/assets", ["ids": ids])
     }

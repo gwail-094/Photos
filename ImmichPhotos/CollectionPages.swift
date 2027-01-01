@@ -134,6 +134,12 @@ struct CollectionPage: View {
     @State private var members: Set<String>?
     @State private var putAwayLoaded = false
     @State private var problem: String?
+    /// Photos about to be deleted for good, once that has been confirmed.
+    @State private var purging: [LibraryItem] = []
+    @State private var confirmPurge = false
+    /// Leaves select mode once they are gone.
+    @State private var purged: () -> Void = {}
+    @State private var failure: String?
 
     static func items(for place: CollectionPlace, in all: [LibraryItem], store: LibraryStore) -> [LibraryItem] {
         let calendar = Calendar.current
@@ -199,15 +205,24 @@ struct CollectionPage: View {
                 ContentUnavailableView(place.title, systemImage: "photo.on.rectangle",
                                        description: Text(emptyText))
             } else {
+                let deleted = place == .deleted
                 LibraryView(store: store, client: client, results: GridResults(
                     key: "\(place.title)-\(filters)", items: shown, columns: filters.columns,
                     setColumns: { filters.columns = $0 },
                     header: { selecting, selected in
                         AnyView(ResultsTitle(title: place.title, store: store, filters: $filters, selecting: selecting,
-                                             selected: selected, items: shown, hasResults: true, back: { dismiss() })
+                                             selected: selected, items: shown, hasResults: true, back: { dismiss() },
+                                             subtitle: deleted ? count(shown().count) : nil,
+                                             actions: deleted ? { AnyView(deletedMenu(selecting: selecting,
+                                                                                      selected: selected)) } : nil)
                             .padding(.horizontal)
                             .padding(.bottom, 6))
                     },
+                    selectionBar: deleted ? { _, selected in
+                        let picked = shown().filter { selected.wrappedValue.contains($0.id) }
+                        return AnyView(ShowSelectedButton(client: client, items: picked, selected: selected,
+                                                          title: "\(count(picked.count)) Selected"))
+                    } : nil,
                     unfavorites: place == .favorites))
             }
         }
@@ -219,6 +234,20 @@ struct CollectionPage: View {
         }
         .toolbarVisibility(.hidden, for: .navigationBar)
         .background(SwipeBack())
+        .confirmationDialog("\(purging.count == 1 ? "This item" : "These \(purging.count) items") will be permanently deleted from Immich. This can't be undone.",
+                            isPresented: $confirmPurge, titleVisibility: .visible) {
+            Button("Delete \(count(purging.count))", role: .destructive) {
+                let many = purging
+                act {
+                    try await store.deleteForGood(many)
+                    purged()
+                }
+            }
+        }
+        .alert("Something went wrong", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+        } message: {
+            Text(failure ?? "")
+        }
         .task {
             if case .group(let collection) = place {
                 members = await SearchModel.members(of: collection, store: store)
@@ -230,6 +259,44 @@ struct CollectionPage: View {
                     putAwayLoaded = true
                 } catch { problem = error.localizedDescription }
             }
+        }
+    }
+
+    private func count(_ number: Int) -> String { "\(number) Item\(number == 1 ? "" : "s")" }
+
+    /// Delete or recover the selected photos, or all of them when none are.
+    private func deletedMenu(selecting: Binding<Bool>, selected: Binding<Set<String>>) -> some View {
+        let picked = shown().filter { selected.wrappedValue.contains($0.id) }
+        let all = picked.isEmpty
+        let done = {
+            selecting.wrappedValue = false
+            selected.wrappedValue = []
+        }
+        return Menu {
+            Button(all ? "Delete All" : "Delete", systemImage: "trash", role: .destructive) {
+                purging = all ? shown() : picked
+                purged = done
+                confirmPurge = true
+            }
+            Button(all ? "Recover All" : "Recover", systemImage: "arrow.uturn.backward") {
+                let many = all ? shown() : picked
+                act {
+                    try await store.recover(many)
+                    done()
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 30, height: 30)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .tint(.primary)
+        .accessibilityLabel("Actions")
+    }
+
+    private func act(_ action: @escaping () async throws -> Void) {
+        Task {
+            do { try await action() } catch { failure = error.localizedDescription }
         }
     }
 
