@@ -307,7 +307,8 @@ struct ImmichClient {
     }
 
     /// Adds a new photo or video to Immich.
-    func upload(_ file: Data, named name: String, type: String = "image/jpeg", taken date: Date) async throws {
+    @discardableResult
+    func upload(_ file: Data, named name: String, type: String = "image/jpeg", taken date: Date) async throws -> String {
         let boundary = UUID().uuidString
         var body = Data()
         func part(_ header: String, _ value: Data) {
@@ -325,7 +326,13 @@ struct ImmichClient {
         call.httpMethod = "POST"
         call.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         call.httpBody = body
-        _ = try await data(for: call)
+        struct Made: Decodable { let id: String }
+        return try JSONDecoder().decode(Made.self, from: await data(for: call)).id
+    }
+
+    /// Gives one asset the albums, favourite and shared links of another.
+    func copy(from source: String, to target: String) async throws {
+        try await send("PUT", "assets/copy", ["sourceId": source, "targetId": target])
     }
 
     /// The id of the asset with exactly this file, if Immich has it, even in its trash.

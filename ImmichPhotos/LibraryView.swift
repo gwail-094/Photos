@@ -112,14 +112,16 @@ struct LibraryView: View {
         .sheet(item: $locating) { item in
             LocationSheet(item: item) { place in act { try await store.setLocation(place, of: item) } }
         }
-        .confirmationDialog(
-            "This photo is only on Immich.", isPresented: present($hiding), titleVisibility: .visible, presenting: hiding
+        .alert(
+            "This photo is only on Immich.", isPresented: present($hiding), presenting: hiding
         ) { item in
+            Button("Cancel", role: .cancel) {}
             Button("Move to Immich Archive", role: .destructive) {
                 act { try await store.hide(item) }
             }
         }
-        .confirmationDialog("", isPresented: present($trashing), titleVisibility: .hidden, presenting: trashing) { item in
+        .alert(trashing?.isVideo == true ? "Delete Video?" : "Delete Photo?", isPresented: present($trashing), presenting: trashing) { item in
+            Button("Cancel", role: .cancel) {}
             Button(item.isVideo ? "Delete Video" : "Delete Photo", role: .destructive) {
                 act { try await store.delete(item) }
             }
@@ -529,7 +531,8 @@ struct LibraryView: View {
             .buttonBorderShape(.circle)
             .accessibilityLabel("Delete")
             .disabled(many.isEmpty)
-            .confirmationDialog("", isPresented: $deleting, titleVisibility: .hidden) {
+            .alert("Delete \(many.count) Item\(many.count == 1 ? "" : "s")?", isPresented: $deleting) {
+                Button("Cancel", role: .cancel) {}
                 Button("Delete \(many.count) Item\(many.count == 1 ? "" : "s")", role: .destructive) { deleteChosen() }
             } message: {
                 Text(many.contains(where: store.isTrashed)

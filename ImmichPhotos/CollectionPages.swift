@@ -234,8 +234,9 @@ struct CollectionPage: View {
         }
         .toolbarVisibility(.hidden, for: .navigationBar)
         .background(SwipeBack())
-        .confirmationDialog("\(purging.count == 1 ? "This item" : "These \(purging.count) items") will be permanently deleted from Immich. This can't be undone.",
-                            isPresented: $confirmPurge, titleVisibility: .visible) {
+        .alert("\(purging.count == 1 ? "This item" : "These \(purging.count) items") will be permanently deleted from Immich. This can't be undone.",
+                            isPresented: $confirmPurge) {
+            Button("Cancel", role: .cancel) {}
             Button("Delete \(count(purging.count))", role: .destructive) {
                 let many = purging
                 act {

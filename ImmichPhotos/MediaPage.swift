@@ -65,13 +65,23 @@ struct MediaPage: View {
     @State private var surface: PlayerSurface.Surface?
     @State private var hasOriginal = false
     @State private var zoomed = false
+    /// The frame a paused video stands on, for Live Text.
+    @State private var still: UIImage?
+
+    /// Changes whenever a different frame comes to rest. Nil while the video moves.
+    private var resting: Double? {
+        guard item.isVideo, isCurrent, !passing, !lent, let player, playback.player === player,
+              !playback.playing, !playback.scrubbing else { return nil }
+        return playback.time
+    }
 
     var body: some View {
         Group {
             if item.isVideo {
                 video
             } else if let image = image ?? Thumbnail.cached(item.id) {
-                ZoomableImage(image: image, chrome: chrome, onTap: onTap, onZoom: onZoom) { zoomed = $0; onZoomed($0) }
+                ZoomableImage(image: image, chrome: chrome, reads: isCurrent && !passing,
+                              onTap: onTap, onZoom: onZoom) { zoomed = $0; onZoomed($0) }
             } else {
                 ProgressView()
             }
@@ -121,12 +131,21 @@ struct MediaPage: View {
                 Color.clear.overlay { Image(uiImage: poster).resizable().scaledToFill() }
             }
             if let surface { MovableSurface(surface: surface, holds: !lent) }
+            if let still, resting != nil { PausedFrame(image: still, onTap: onTap) }
         }
         .frame(width: frame.width, height: frame.height)
         .clipShape(.rect(cornerRadius: PhotoLayout.corner(of: frame, screen: screen, chrome: chrome)))
         .position(x: frame.midX, y: frame.midY)
         .contentShape(.rect)
         .onTapGesture(perform: onTap)
+        .task(id: resting) {
+            still = nil
+            guard let time = resting, let asset = player?.currentItem?.asset else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let frame = try? await VideoEdit.frame(of: asset, at: time),
+                  !Task.isCancelled else { return }
+            still = EditSource.picture(frame)
+        }
     }
 
     /// Full resolution, replacing the screen-sized picture.
@@ -190,6 +209,8 @@ struct MediaPage: View {
 struct ZoomableImage: UIViewRepresentable {
     let image: UIImage
     let chrome: Bool
+    /// Whether to look for text in it.
+    var reads = false
     let onTap: () -> Void
     let onZoom: () -> Void
     let onZoomed: (Bool) -> Void
@@ -205,6 +226,8 @@ struct ZoomableImage: UIViewRepresentable {
             UIView.animate(withDuration: 0.25, delay: 0, options: .allowUserInteraction) { view.placeImage() }
         }
         view.imageView.preferredImageDynamicRange = Preference.isOn(Preference.fullHDR) ? .high : .standard
+        view.text.interaction.setSupplementaryInterfaceHidden(!chrome, animated: true)
+        defer { view.text.analyze(reads ? image : nil) }
         guard view.imageView.image !== image else { return }
         defer { view.roundCorners() }
         // Cross-fade from the small picture to the sharper one.
@@ -221,6 +244,7 @@ struct ZoomableImage: UIViewRepresentable {
 
     final class ZoomView: UIScrollView, UIScrollViewDelegate {
         let imageView = UIImageView()
+        let text = LiveText()
         /// What zooms. The picture moves inside it when the bars come and go.
         private let canvas = UIView()
         var chrome = true
@@ -240,6 +264,7 @@ struct ZoomableImage: UIViewRepresentable {
             imageView.contentMode = .scaleAspectFit
             imageView.clipsToBounds = true
             imageView.layer.cornerCurve = .continuous
+            text.attach(to: imageView)
             canvas.addSubview(imageView)
             addSubview(canvas)
 
@@ -288,6 +313,8 @@ struct ZoomableImage: UIViewRepresentable {
         // At 1x there is nothing to pan, so leave drags to the pager and swipe-to-close.
         override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             if gesture === panGestureRecognizer && zoomScale <= 1 { return false }
+            // Taps on text, or on the Live Text button, are theirs.
+            if gesture is UITapGestureRecognizer && text.claims(gesture) { return false }
             return super.gestureRecognizerShouldBegin(gesture)
         }
 

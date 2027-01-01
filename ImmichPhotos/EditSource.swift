@@ -166,9 +166,25 @@ struct EditSource {
                            client: ImmichClient) async throws {
         guard let video else { return }
         switch item.source {
-        // Immich can't edit videos, so the result is uploaded as a new one.
-        case .server:
-            try await duplicate(recipe, of: item, store: store, client: client)
+        // Immich can't edit videos: the result is uploaded, takes over the original's
+        // albums, favourite and links, and the original goes to Recently Deleted.
+        case .server(let id):
+            let file = VideoEdit.temporary()
+            defer { try? FileManager.default.removeItem(at: file) }
+            try await VideoEdit.export(video, recipe: recipe, to: file)
+            let name = ((item.fileName ?? "video") as NSString).deletingPathExtension + "_edited.mov"
+            let made = try await client.upload(Data(contentsOf: file, options: .mappedIfSafe), named: name,
+                                               type: "video/quicktime", taken: item.date)
+            guard made != id else { return }
+            do {
+                try await client.copy(from: id, to: made)
+            } catch {
+                await store.loadServer()
+                throw ImmichError(errorDescription: "Saved as a new clip, and the original was kept. \(error.localizedDescription)")
+            }
+            try await client.trash(id: id)
+            await store.forgetServerAsset(id)
+            await store.loadServer()
         case .device(let asset):
             var output: PHContentEditingOutput?
             if recipe != EditRecipe(), let input {

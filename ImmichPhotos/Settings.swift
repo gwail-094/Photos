@@ -268,8 +268,9 @@ private struct ImmichSettings: View {
             }
             Section {
                 Button("Sign Out", role: .destructive) { leaving = true }
-                    .confirmationDialog("Sign out of Immich? Your photos stay where they are.",
-                                        isPresented: $leaving, titleVisibility: .visible) {
+                    .alert("Sign out of Immich? Your photos stay where they are.",
+                                        isPresented: $leaving) {
+                        Button("Cancel", role: .cancel) {}
                         Button("Sign Out", role: .destructive, action: session.logOut)
                     }
             }

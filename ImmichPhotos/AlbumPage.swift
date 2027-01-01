@@ -22,11 +22,9 @@ struct AlbumPage: View {
     @State private var deletingAlbum = false
     @State private var removing = false
     @State private var chosen: [LibraryItem] = []
-    @State private var opened: Opened?
+    @State private var slideshow: SlideshowRequest?
     @State private var error: String?
     @State private var exporter = Exporter()
-
-    private struct Opened: Identifiable { let id: String; var ids: Set<String>? }
 
     private func all() -> [LibraryItem] {
         let mine = store.items.filter { own.contains($0.id) }
@@ -69,14 +67,7 @@ struct AlbumPage: View {
                 changed()
             }
         }
-        .fullScreenCover(item: $opened) { first in
-            PhotoViewer(store: store, client: client, start: first.id,
-                        source: { first.ids.map { ids in shown().filter { ids.contains($0.id) } } ?? shown() },
-                        playing: true) { _ in
-            } onClose: {
-                instantly { opened = nil }
-            }
-        }
+        .slideshow($slideshow, store: store, client: client)
         .sharing(exporter)
         .alert("Something went wrong", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
         } message: {
@@ -108,9 +99,12 @@ struct AlbumPage: View {
     }
 
     private var cover: some View {
-        AlbumCover(items: shown(), client: client, title: name, count: countText, aspectGrid: $filters.aspectGrid) {
-            if let first = shown().first { instantly { opened = Opened(id: first.id) } }
-        }
+        AlbumCover(items: shown(), client: client, title: name, count: countText) { play() }
+    }
+
+    private func play() {
+        guard !shown().isEmpty else { return }
+        slideshow = SlideshowRequest(items: shown(), title: name)
     }
 
     // MARK: Header
@@ -171,7 +165,7 @@ struct AlbumPage: View {
             Section {
                 Button("Add Photos", systemImage: "plus") { adding = true }
                 Button("Start Slideshow", systemImage: "play.rectangle") {
-                    if let first = shown().first { instantly { opened = Opened(id: first.id) } }
+                    play()
                 }
                 .disabled(shown().isEmpty)
                 Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
@@ -190,8 +184,9 @@ struct AlbumPage: View {
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .accessibilityLabel("Album")
-        .confirmationDialog("Delete “\(name)” from Immich? The photos stay in your library.",
-                            isPresented: $deletingAlbum, titleVisibility: .visible) {
+        .alert("Delete “\(name)” from Immich? The photos stay in your library.",
+                            isPresented: $deletingAlbum) {
+            Button("Cancel", role: .cancel) {}
             Button("Delete Album", role: .destructive) { deleteAlbum() }
         }
     }
@@ -228,8 +223,9 @@ struct AlbumPage: View {
                 chosen = items
                 removing = true
             }
-            .confirmationDialog("Do you want to delete these items or remove them from this album?",
-                                isPresented: $removing, titleVisibility: .visible) {
+            .alert("Do you want to delete these items or remove them from this album?",
+                                isPresented: $removing) {
+                Button("Cancel", role: .cancel) {}
                 Button("Remove from Album") {
                     act(done) {
                         try await store.change(current, adding: false, chosen)
@@ -293,10 +289,11 @@ private struct AlbumCover: View {
     let client: ImmichClient
     let title: String
     let count: String
-    @Binding var aspectGrid: Bool
     let play: () -> Void
 
     @State private var turn = 0
+    /// The picture showing, over the one it is dissolving from.
+    @State private var layers: [(id: String, image: UIImage)] = []
 
     var body: some View {
         let height = (UIScreen.main.bounds.height * 0.56).rounded()
@@ -306,10 +303,12 @@ private struct AlbumCover: View {
         let item = pictures.isEmpty ? nil : pictures[turn % pictures.count]
         ZStack {
             Color(.secondarySystemBackground)
-            if let item {
-                Thumbnail(item: item, client: client, pixels: 1400, aspect: width / height)
-                    .id(item.id)
-                    .transition(.opacity)
+            // The new one fades in over the old, which stays whole until it is covered.
+            ForEach(layers, id: \.id) { layer in
+                Color.clear
+                    .overlay { Image(uiImage: layer.image).resizable().scaledToFill() }
+                    .clipped()
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
             }
         }
         .frame(width: width, height: height)
@@ -332,16 +331,22 @@ private struct AlbumCover: View {
                 }
                 .foregroundStyle(.white)
                 Spacer()
-                button(aspectGrid ? "square.grid.3x3" : "rectangle.grid.1x2",
-                       aspectGrid ? "Square Photo Grid" : "Aspect Ratio Grid") { aspectGrid.toggle() }
                 button("play.fill", "Start Slideshow", action: play)
             }
             .padding(16)
         }
+        .task(id: item?.id) {
+            // Loaded first, so that there is something to dissolve into.
+            guard let item, layers.last?.id != item.id,
+                  let image = await SlidePicture.load(item, client: client), !Task.isCancelled else { return }
+            let next = layers.filter { $0.id != item.id }.suffix(1)
+            layers = Array(next)
+            withAnimation(.easeInOut(duration: 1.2)) { layers.append((item.id, image)) }
+        }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(4))
-                withAnimation(.easeInOut(duration: 1)) { turn += 1 }
+                turn += 1
             }
         }
     }

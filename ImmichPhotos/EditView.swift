@@ -114,7 +114,8 @@ struct EditView: View {
     private var busy: Bool { held != nil || pinched != nil || turning || fading || trimming }
     private var changed: Bool { source != nil && recipe != source?.recipe }
     /// Immich can't store this change on the photo itself.
-    private var needsCopy: Bool { !item.isOnDevice && (item.isVideo ? changed : !recipe.fitsImmich) }
+    private var needsCopy: Bool { !item.isOnDevice && !item.isVideo && !recipe.fitsImmich }
+    private var asksHow: Bool { item.isVideo && changed && recipe != EditRecipe() }
     private var kind: String { item.isVideo ? "video" : "photo" }
 
     var body: some View {
@@ -180,9 +181,9 @@ struct EditView: View {
         .onChange(of: VideoEdit.look(of: recipe)) {
             if tool == .video && !busy { Task { await preparePlayer() } }
         }
-        .confirmationDialog(item.isVideo ? "Immich can't edit videos. The original stays as it is."
-                                : "Immich can't store straighten, perspective, adjustments, filters, markup or clean up on a photo. The original stays as it is.",
-                            isPresented: $confirmCopy, titleVisibility: .visible) {
+        .alert("Immich can't store straighten, perspective, adjustments, filters, markup or clean up on a photo. The original stays as it is.",
+                            isPresented: $confirmCopy) {
+            Button("Cancel", role: .cancel) {}
             Button("Save as New \(kind.capitalized)", action: save)
         }
         .alert("Couldn't edit", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
@@ -357,6 +358,20 @@ struct EditView: View {
         }
     }
 
+    private func saveClip() {
+        guard let source else { return }
+        saving = true
+        Task {
+            do {
+                try await source.duplicate(recipe, of: item, store: store, client: client)
+                close()
+            } catch {
+                if (error as NSError).code != 3072 { self.error = error.localizedDescription }
+            }
+            saving = false
+        }
+    }
+
     private func toggleRedEye() {
         guard recipe.redEye != true else { recipe.redEye = nil; return }
         guard let small else { return }
@@ -510,7 +525,19 @@ struct EditView: View {
                 // Keeps the place of the real button, which is drawn above everything.
                 cancelLabel.hidden()
                 Spacer()
-                Button("Done", action: done)
+                Group {
+                    if asksHow {
+                        Menu("Done") {
+                            Button("Save Video", systemImage: "video.badge.checkmark", action: save)
+                                .tint(.primary)
+                            Button("Save Video as New Clip", systemImage: "video.badge.plus", action: saveClip)
+                                .tint(.primary)
+                        }
+                        .menuOrder(.fixed)
+                    } else {
+                        Button("Done", action: done)
+                    }
+                }
                     .buttonStyle(.glassProminent)
                     .tint(.yellow)
                     .foregroundStyle(changed ? .black : .secondary)

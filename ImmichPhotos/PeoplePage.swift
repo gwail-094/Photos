@@ -127,8 +127,9 @@ struct PersonMenu: ViewModifier {
                     act { try await store.client.update(person: person.id, ["name": new]) }
                 }
             }
-            .confirmationDialog("\(called) will no longer appear in People, here or in Immich.",
-                                isPresented: $hiding, titleVisibility: .visible) {
+            .alert("\(called) will no longer appear in People, here or in Immich.",
+                                isPresented: $hiding) {
+                Button("Cancel", role: .cancel) {}
                 Button("Hide \(called)", role: .destructive) {
                     act { try await store.client.update(person: person.id, ["isHidden": true]) }
                 }

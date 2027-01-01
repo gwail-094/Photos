@@ -93,12 +93,12 @@ struct CollectionsView: View {
                 await reload()
             }
         }
-        .confirmationDialog("This photo is only on Immich.", isPresented: present($hiding),
-                            titleVisibility: .visible, presenting: hiding) { item in
+        .alert("This photo is only on Immich.", isPresented: present($hiding), presenting: hiding) { item in
+            Button("Cancel", role: .cancel) {}
             Button("Move to Immich Archive", role: .destructive) { act { try await store.hide(item) } }
         }
-        .confirmationDialog("This photo will be moved to the Immich Trash.", isPresented: present($trashing),
-                            titleVisibility: .visible, presenting: trashing) { item in
+        .alert("This photo will be moved to the Immich Trash.", isPresented: present($trashing), presenting: trashing) { item in
+            Button("Cancel", role: .cancel) {}
             Button("Delete Photo", role: .destructive) { act { try await store.delete(item) } }
         }
         .alert("New Album", isPresented: present($albumFor), presenting: albumFor) { item in

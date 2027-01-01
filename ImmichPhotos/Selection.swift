@@ -130,7 +130,7 @@ struct SelectionMenu: View {
     @State private var newName = ""
     @State private var dating = false
     @State private var locating = false
-    @State private var playing = false
+    @State private var playing: SlideshowRequest?
 
     var body: some View {
         let favorite = !items.isEmpty && items.allSatisfy(\.isFavorite)
@@ -162,8 +162,7 @@ struct SelectionMenu: View {
                     }
                 }
                 Button("Start Slideshow", systemImage: "play.rectangle") {
-                    chosen = items
-                    playing = true
+                    playing = SlideshowRequest(items: items)
                 }
             }
             Section {
@@ -179,8 +178,8 @@ struct SelectionMenu: View {
         .menuOrder(.fixed)
         .disabled(items.isEmpty)
         .accessibilityLabel("More")
-        .confirmationDialog("Photos only on Immich move to the Immich Archive.", isPresented: $hiding,
-                            titleVisibility: .visible) {
+        .alert("Photos only on Immich move to the Immich Archive.", isPresented: $hiding) {
+            Button("Cancel", role: .cancel) {}
             Button("Hide \(chosen.count) Item\(chosen.count == 1 ? "" : "s")", role: .destructive) { hide() }
         }
         .alert("New Album", isPresented: $naming) {
@@ -200,14 +199,7 @@ struct SelectionMenu: View {
                 }
             }
         }
-        .fullScreenCover(isPresented: $playing) {
-            if let first = chosen.first {
-                PhotoViewer(store: store, client: client, start: first.id, source: { chosen }, playing: true) { _ in
-                } onClose: {
-                    playing = false
-                }
-            }
-        }
+        .slideshow($playing, store: store, client: client)
     }
 
     // MARK: Albums

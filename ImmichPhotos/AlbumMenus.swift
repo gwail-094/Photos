@@ -41,8 +41,9 @@ struct AlbumMenu: ViewModifier {
                     .background { TapOpens(action: open) }
                     .environment(\.lifted, true)
             }
-            .confirmationDialog("Delete “\(card.collection.name)” from Immich? The photos stay in your library.",
-                                isPresented: $deleting, titleVisibility: .visible) {
+            .alert("Delete “\(card.collection.name)” from Immich? The photos stay in your library.",
+                                isPresented: $deleting) {
+                Button("Cancel", role: .cancel) {}
                 Button("Delete Album", role: .destructive) { delete() }
             }
             .sharedLink($linking, client: store.client)

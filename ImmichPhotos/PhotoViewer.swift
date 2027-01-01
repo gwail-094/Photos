@@ -78,7 +78,7 @@ struct PhotoViewer: View {
     @State private var showInfo = false
     @State private var infoClosing = false
     @State private var infoVersion = 0
-    @State private var slideshow = false
+    @State private var slideshow: SlideshowRequest?
     @State private var confirmHide = false
     @State private var confirmRevert = false
     @State private var namingAlbum = false
@@ -92,13 +92,10 @@ struct PhotoViewer: View {
     @State private var index = 0
 
     init(store: LibraryStore, client: ImmichClient, start: String, source: (() -> [LibraryItem])? = nil,
-         playing: Bool = false,
          onShowing: @escaping (String) -> Void, onClose: @escaping () -> Void,
          cellFrame: @escaping (String) -> CGRect? = { _ in nil }, onLanded: @escaping () -> Void = {}) {
         self.cellFrame = cellFrame
         self.onLanded = onLanded
-        _slideshow = State(initialValue: playing)
-        _chromeHidden = State(initialValue: playing)
         self.store = store
         self.client = client
         self.source = source
@@ -251,26 +248,21 @@ struct PhotoViewer: View {
                     if !name.isEmpty { perform { try await store.createAlbum(named: name, with: $0) } }
                 }
             }
-            .confirmationDialog("Remove all edits from this \(item?.isVideo == true ? "video" : "photo")?", isPresented: $confirmRevert, titleVisibility: .visible) {
+            .alert("Remove all edits from this \(item?.isVideo == true ? "video" : "photo")?", isPresented: $confirmRevert) {
+                Button("Cancel", role: .cancel) {}
                 Button("Revert to Original", role: .destructive) {
                     // Saving no edits at all is what puts a photo back.
                     perform { try await EditSource.load($0, client: client).save(EditRecipe(), of: $0, store: store, client: client) }
                 }
             }
-            .confirmationDialog("This photo is only on Immich.", isPresented: $confirmHide, titleVisibility: .visible) {
+            .alert("This photo is only on Immich.", isPresented: $confirmHide) {
+                Button("Cancel", role: .cancel) {}
                 Button("Move to Immich Archive", role: .destructive) { perform { try await store.hide($0) } }
-            }
-            .task(id: slideshow) {
-                while slideshow {
-                    try? await Task.sleep(for: .seconds(3))
-                    let ids = list.map(\.id)
-                    guard !Task.isCancelled, slideshow, let at = ids.firstIndex(of: current) else { return }
-                    withAnimation(.easeInOut(duration: 0.6)) { pagerID = ids[(at + 1) % ids.count] }
-                }
             }
             // Gets out of the way of a search from Siri, unless that would lose an edit.
             .onChange(of: SiriSearch.shared.count) { if editing == nil { close() } }
             .sharing(exporter)
+            .slideshow($slideshow, store: store, client: client)
             .sharedLink($linking, client: client)
             .alert("Something went wrong", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             } message: {
@@ -442,10 +434,8 @@ struct PhotoViewer: View {
                     MediaPage(item: item, client: client, isCurrent: item.id == current, playback: playback,
                               chrome: !chromeHidden, passing: scrubbingStrip,
                               lent: showInfo && item.id == current) {
-                        slideshow = false
                         withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() }
                     } onZoom: {
-                        slideshow = false
                     } onZoomed: {
                         zoomed = $0
                     }
@@ -541,8 +531,8 @@ struct PhotoViewer: View {
                 Button("Create Link", systemImage: "link") { linking = LinkTarget(assets: [id]) }
             }
             Button("Start Slideshow", systemImage: "play.rectangle") {
-                withAnimation { chromeHidden = true }
-                slideshow = true
+                playback.pause()
+                slideshow = SlideshowRequest(items: list, start: current)
             }
         }
         if item.isEdited {
@@ -602,7 +592,6 @@ struct PhotoViewer: View {
                     if showInfo { infoClosing = true } else { openInfo() }
                 }
                 Button("Edit", systemImage: "slider.horizontal.3") {
-                    slideshow = false
                     showInfo = false
                     infoClosing = false
                     withAnimation(.easeInOut(duration: 0.25)) { editing = item }

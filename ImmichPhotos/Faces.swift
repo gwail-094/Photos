@@ -59,9 +59,9 @@ struct FaceCircles: View {
             }
         }
         .sheet(item: $editing) { PersonEditor(person: $0, store: store) }
-        .confirmationDialog("Immich will remove this face from \(called(removing)).",
-                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                            titleVisibility: .visible, presenting: removing) { person in
+        .alert("Immich will remove this face from \(called(removing)).",
+                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { person in
+            Button("Cancel", role: .cancel) {}
             Button("This is Not \(called(person))", role: .destructive) {
                 act {
                     guard let id = item.immichID else { return }
