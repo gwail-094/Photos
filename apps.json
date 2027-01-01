@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.10",
+          "buildVersion": "20",
+          "date": "2027-01-01",
+          "localizedDescription": "New Collections page: albums, recent days, people, pinned, memories, trips, featured photos, media types, utilities and shared albums, with card sizes, collapsing and reordering. Pinching the grid no longer drifts sideways.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.10/ImmichPhotos.ipa",
+          "size": 8153623,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.9",
           "buildVersion": "18",
           "date": "2027-01-01",
@@ -99,11 +108,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.9",
+      "version": "0.10",
       "versionDate": "2027-01-01",
-      "versionDescription": "Search your library, with recent searches. Photos and videos open with a zoom transition. Pinching the grid zooms live. Tapping the top of the screen now scrolls all the way up.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.9/ImmichPhotos.ipa",
-      "size": 8018473
+      "versionDescription": "New Collections page: albums, recent days, people, pinned, memories, trips, featured photos, media types, utilities and shared albums, with card sizes, collapsing and reordering. Pinching the grid no longer drifts sideways.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.10/ImmichPhotos.ipa",
+      "size": 8153623
     }
   ],
   "news": []
