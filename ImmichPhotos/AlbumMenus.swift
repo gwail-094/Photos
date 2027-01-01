@@ -70,19 +70,14 @@ private struct PickGrid: View {
     let client: ImmichClient
     @Binding var ticked: Set<String>
 
-    @State private var position = ScrollPosition()
-    @State private var scrolled: CGFloat = 0
     @State private var gridFrame = CGRect.zero
-    @State private var area = CGRect.zero
     @State private var drag: Drag?
-    @State private var autoScroll: Task<Void, Never>?
 
     private struct Drag {
         let anchor: Int
         let before: Set<String>
         /// Starting on a ticked photo unticks the ones dragged over.
         let removing: Bool
-        var finger: CGPoint
     }
 
     var body: some View {
@@ -109,9 +104,6 @@ private struct PickGrid: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { gridFrame = $0 }
             .gesture(HoldAndDrag(isEnabled: true, changed: dragged, ended: endDrag))
         }
-        .scrollPosition($position)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area = $0 }
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { scrolled = $1 }
     }
 
     private func index(at point: CGPoint) -> Int? {
@@ -125,39 +117,15 @@ private struct PickGrid: View {
     private func dragged(to point: CGPoint) {
         if drag == nil {
             guard let start = index(at: point) else { return }
-            drag = Drag(anchor: start, before: ticked, removing: ticked.contains(items[start].id), finger: point)
+            drag = Drag(anchor: start, before: ticked, removing: ticked.contains(items[start].id))
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            startAutoScroll()
         }
-        drag?.finger = point
-        update()
-    }
-
-    private func update() {
-        guard let drag, let end = index(at: drag.finger) else { return }
+        guard let drag, let end = index(at: point) else { return }
         let range = items[min(drag.anchor, end)...max(drag.anchor, end)].map(\.id)
         ticked = drag.removing ? drag.before.subtracting(range) : drag.before.union(range)
     }
 
-    /// Scrolls while the finger rests near the top or bottom of the sheet.
-    private func startAutoScroll() {
-        autoScroll?.cancel()
-        autoScroll = Task {
-            while !Task.isCancelled, let finger = drag?.finger {
-                let speed = finger.y < area.minY + 90 ? (finger.y - area.minY - 90) / 8
-                    : max(finger.y - (area.maxY - 90), 0) / 8
-                if speed != 0 {
-                    position.scrollTo(y: max(scrolled + speed, 0))
-                    update()
-                }
-                try? await Task.sleep(for: .milliseconds(16))
-            }
-        }
-    }
-
     private func endDrag() {
-        autoScroll?.cancel()
-        if drag != nil { position = ScrollPosition() }
         drag = nil
     }
 }

@@ -18,6 +18,15 @@ struct LibraryView: View {
     let store: LibraryStore
     let client: ImmichClient
     var results: GridResults?
+    /// Leaves for another tab. Only the library itself has its own bar.
+    var leave: ((_ search: Bool) -> Void)? = nil
+
+    /// The tabs are folded into a button, with Years, Months and All beside it.
+    @State private var folded = false
+    @State private var scale = LibraryScale.all
+    @State private var scrolling = false
+    /// Handing over to the system's bar on the way to Search.
+    @State private var handingOver = false
 
     @Environment(Session.self) private var session
     @Environment(\.displayScale) private var displayScale
@@ -51,7 +60,6 @@ struct LibraryView: View {
     @State private var drag: Drag?
     /// Until the grid is scrolled by hand it follows the newest photo.
     @State private var touched = false
-    @State private var autoScroll: Task<Void, Never>?
 
     private let steps = [1, 3, 5, 7]
     @State private var zooming: GridZoom?
@@ -73,13 +81,14 @@ struct LibraryView: View {
         let before: Set<String>
         /// Starting on a selected photo deselects the ones dragged over.
         let removing: Bool
-        var finger: CGPoint
     }
 
     private struct Edge: Equatable {
         let offset: CGFloat
         let atEnd: Bool
         let height: CGFloat
+        /// How far the newest photo is below the screen.
+        let below: CGFloat
     }
 
     /// Blank cells up front keep the newest row full, as in Photos.
@@ -113,6 +122,7 @@ struct LibraryView: View {
             .defaultScrollAnchor(.top, for: .alignment)
             .onScrollPhaseChange { _, phase in
                 if phase == .interacting { touched = true }
+                scrolling = phase == .interacting || phase == .decelerating
             }
             // Immich photos arrive after the first draw; stay with the newest as they do.
             .task(id: shown.count) {
@@ -124,7 +134,8 @@ struct LibraryView: View {
             .onScrollGeometryChange(for: Edge.self) { geometry in
                 Edge(offset: geometry.contentOffset.y + geometry.contentInsets.top,
                      atEnd: geometry.visibleRect.maxY >= geometry.contentSize.height - 40,
-                     height: geometry.contentSize.height)
+                     height: geometry.contentSize.height,
+                     below: geometry.contentSize.height - geometry.visibleRect.maxY)
             } action: { old, edge in
                 // A tap on the status bar scrolls up with no scroll phase. The position still
                 // holds the last place the app scrolled to and would pull the grid back there.
@@ -136,6 +147,9 @@ struct LibraryView: View {
                 }
                 scrolled = edge.offset
                 atEnd = edge.atEnd
+                if scrolling && !folded && leave != nil && edge.below > 60 && abs(edge.offset - old.offset) > 1 {
+                    withAnimation(Self.folding) { folded = true }
+                }
             }
             .onScrollGeometryChange(for: CGFloat.self) {
                 // The container already leaves out the bars.
@@ -223,29 +237,78 @@ struct LibraryView: View {
             Group {
                 if let results { results.header($selecting, $selected) } else { header(overPhotos: overPhotos) }
             }
+                .opacity(scale == .all ? 1 : 0)
+                .allowsHitTesting(scale == .all)
+                .animation(DateScales.animation, value: scale)
                 .environment(\.colorScheme, overPhotos ? .dark : colorScheme)
                 .background {
                     LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.3), .clear],
                                    startPoint: .top, endPoint: .bottom)
                         .padding(.bottom, -24)
                         .ignoresSafeArea()
-                        .opacity(overPhotos ? 1 : 0)
+                        .opacity(overPhotos && scale == .all ? 1 : 0)
                         .allowsHitTesting(false)
                 }
         }
         // Keeps the status bar readable over the darkened top edge.
-        .toolbarColorScheme(overPhotos ? .dark : colorScheme, for: .navigationBar)
+        .toolbarColorScheme(overPhotos && scale == .all ? .dark : colorScheme, for: .navigationBar)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .overlay { if shown.isEmpty { emptyState } }
+        .overlay {
+            if leave != nil {
+                DateScales(scale: $scale, items: shown, client: client,
+                           gridDate: { atEnd ? nil : topDate },
+                           cell: { id in frames.byID[id].flatMap { gridFrame.intersects($0) && UIScreen.main.bounds.intersects($0) ? $0 : nil } },
+                           reveal: reveal)
+            }
+        }
         .safeAreaBar(edge: .bottom) {
             if selecting {
                 if let bar = results?.selectionBar { bar($selecting, $selected) } else { selectionBar }
+            } else if let leave {
+                LibraryBar(collapsed: folded, scale: $scale) {
+                    // Years and Months only exist while folded.
+                    scale = .all
+                    // A scroll still coasting under Years or Months mustn't fold them straight back.
+                    scrolling = false
+                    withAnimation(Self.folding) { folded = false }
+                } collections: {
+                    leave(false)
+                } search: {
+                    // Search only opens as it should with the system's bar there to open from.
+                    handingOver = true
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(60))
+                        leave(true)
+                    }
+                }
+                .opacity(handingOver ? 0 : 1)
+                // Sits as low as the system's bar does.
+                .padding(.bottom, -13)
             }
         }
-        // The bar for the selection takes the place of the tabs and the search field.
-        .toolbarVisibility(selecting ? .hidden : .automatic, for: .tabBar)
+        // Back from Search, which leaves the system's bar showing until now.
+        .onAppear { handingOver = false }
+        // The library draws its own bar, and a selection has one of its own.
+        .toolbarVisibility(selecting || (leave != nil && !handingOver) ? .hidden : .automatic, for: .tabBar)
         .sharing(exporter)
     }
+
+    /// Puts a photo's row at the top, or as near as the end of the grid allows. Worked out here
+    /// because scrolling to an item can run past the end.
+    private func reveal(_ id: String) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        let grid = level(columnCount)
+        let offset = min(grid.point(of: index, unit: .zero).y, max(grid.height - visibleHeight, 0))
+        touched = true
+        position.scrollTo(y: offset)
+        Task {
+            try? await Task.sleep(for: .milliseconds(80))
+            position = ScrollPosition()
+        }
+    }
+
+    private static let folding = Animation.bouncy(duration: 0.45, extraBounce: 0.04)
 
     private func grid(_ shown: [LibraryItem], width: CGFloat) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: columnCount), spacing: 2) {
@@ -589,39 +652,18 @@ struct LibraryView: View {
         if drag == nil {
             guard let start = index(at: point) else { return }
             drag = Drag(anchor: start, before: selected,
-                        removing: selected.contains(items[start].id), finger: point)
+                        removing: selected.contains(items[start].id))
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            startAutoScroll()
+            // Let go of wherever the grid was last sent, and of following the newest photo.
+            touched = true
+            position = ScrollPosition()
         }
-        drag?.finger = point
-        updateSelection()
-    }
-
-    private func updateSelection() {
-        guard let drag, let end = index(at: drag.finger) else { return }
+        guard let drag, let end = index(at: point) else { return }
         let range = items[min(drag.anchor, end)...max(drag.anchor, end)].map(\.id)
         selected = drag.removing ? drag.before.subtracting(range) : drag.before.union(range)
     }
 
-    /// Scrolls while the finger rests near the top or bottom.
-    private func startAutoScroll() {
-        autoScroll?.cancel()
-        autoScroll = Task {
-            let height = UIScreen.main.bounds.height
-            while !Task.isCancelled, let finger = drag?.finger {
-                let speed = finger.y < 190 ? (finger.y - 190) / 8 : max(finger.y - (height - 150), 0) / 8
-                if speed != 0 {
-                    position.scrollTo(y: max(scrolled + speed, 0))
-                    updateSelection()
-                }
-                try? await Task.sleep(for: .milliseconds(16))
-            }
-        }
-    }
-
     private func endDrag() {
-        autoScroll?.cancel()
-        if drag != nil { position = ScrollPosition() }
         drag = nil
     }
 

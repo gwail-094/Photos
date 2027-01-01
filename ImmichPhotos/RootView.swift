@@ -18,7 +18,9 @@ struct RootView: View {
         TabView(selection: $tab) {
             Tab("Library", systemImage: "photo.fill.on.rectangle.fill", value: Screen.library) {
                 NavigationStack {
-                    LibraryView(store: store, client: client)
+                    LibraryView(store: store, client: client) { search in
+                        tab = search ? .search : .collections
+                    }
                         .navigationBarTitleDisplayMode(.inline)
                 }
             }
