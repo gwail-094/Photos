@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.26",
+          "buildVersion": "53",
+          "date": "2027-01-01",
+          "localizedDescription": "Videos no longer freeze after closing the info section, and you can pinch to zoom into them.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.26/ImmichPhotos.ipa",
+          "size": 8870043,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.25",
           "buildVersion": "51",
           "date": "2027-01-01",
@@ -243,11 +252,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.25",
+      "version": "0.26",
       "versionDate": "2027-01-01",
-      "versionDescription": "A notification when a backup starts uploading, and another when it ends.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.25/ImmichPhotos.ipa",
-      "size": 8872711
+      "versionDescription": "Videos no longer freeze after closing the info section, and you can pinch to zoom into them.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.26/ImmichPhotos.ipa",
+      "size": 8870043
     }
   ],
   "news": []
