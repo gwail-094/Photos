@@ -12,8 +12,6 @@ struct FilterMenu: View {
     /// Shown while nothing is filtered.
     var idleSymbol = "line.3.horizontal.decrease"
     let zoom: (Int) -> Void
-    var reload: (() -> Void)?
-    var signOut: (() -> Void)?
     var largeCover: Binding<Bool>?
     /// Inside a capsule shared with another button, so without glass of its own.
     var joined = false
@@ -58,17 +56,6 @@ struct FilterMenu: View {
                         if let largeCover {
                             Toggle("Large Album Cover", systemImage: "play.rectangle", isOn: largeCover)
                         }
-                    }
-                }
-                Menu("Immich", systemImage: "server.rack") {
-                    Picker("Show", selection: $source) {
-                        ForEach(LibrarySource.allCases, id: \.self) { Text($0.rawValue) }
-                    }
-                    Divider()
-                    if let reload { Button("Reload", systemImage: "arrow.clockwise", action: reload) }
-                    if let signOut {
-                        Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive,
-                               action: signOut)
                     }
                 }
             }

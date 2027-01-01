@@ -192,7 +192,9 @@ struct SearchView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .scrollTargetLayout()
                     }
+                    .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
                     .contentMargins(.horizontal, 16, for: .scrollContent)
                     .scrollIndicators(.hidden)
                 }
@@ -335,7 +337,7 @@ struct ResultsTitle: View {
     var body: some View {
         HStack {
             if selecting {
-                Button("Select All") { selected = Set(items().map(\.id)) }.buttonStyle(.glass)
+                SelectAllButton(ids: items().map(\.id), selected: $selected)
                 Spacer()
                 Button { selecting = false; selected = [] } label: {
                     Image(systemName: "xmark").frame(width: 30, height: 30)

@@ -118,8 +118,7 @@ struct AlbumPage: View {
     private func header(selecting: Binding<Bool>, selected: Binding<Set<String>>) -> some View {
         HStack(spacing: 8) {
             if selecting.wrappedValue {
-                Button("Select All") { selected.wrappedValue = Set(shown().map(\.id)) }
-                    .buttonStyle(.glass)
+                SelectAllButton(ids: shown().map(\.id), selected: selected)
                 Spacer()
                 selectionMenu(selecting: selecting, selected: selected)
                 circle("xmark", "Cancel") {

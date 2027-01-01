@@ -18,17 +18,12 @@ struct LibraryView: View {
     let store: LibraryStore
     let client: ImmichClient
     var results: GridResults?
-    /// Leaves for another tab. Only the library itself has its own bar.
-    var leave: ((_ search: Bool) -> Void)? = nil
+    /// Only the library itself shares the tab bar's accessory.
+    var bar: LibraryBarState? = nil
 
-    /// The tabs are folded into a button, with Years, Months and All beside it.
-    @State private var folded = false
-    @State private var scale = LibraryScale.all
+    private var scale: LibraryScale { bar?.scale ?? .all }
     @State private var scrolling = false
-    /// Handing over to the system's bar on the way to Search.
-    @State private var handingOver = false
 
-    @Environment(Session.self) private var session
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("gridColumns") private var libraryColumns = 3
@@ -103,9 +98,48 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        page
+        .sheet(item: $dating) { item in
+            DateSheet(date: item.date) { date in act { try await store.setDate(date, of: item) } }
+        }
+        .sheet(item: $locating) { item in
+            LocationSheet(item: item) { place in act { try await store.setLocation(place, of: item) } }
+        }
+        .confirmationDialog(
+            "This photo is only on Immich.", isPresented: present($hiding), titleVisibility: .visible, presenting: hiding
+        ) { item in
+            Button("Move to Immich Archive", role: .destructive) {
+                act { try await store.hide(item) }
+            }
+        }
+        .confirmationDialog("", isPresented: present($trashing), titleVisibility: .hidden, presenting: trashing) { item in
+            Button(item.isVideo ? "Delete Video" : "Delete Photo", role: .destructive) {
+                act { try await store.delete(item) }
+            }
+        } message: { item in
+            Text(store.isTrashed(item)
+                 ? "This \(item.isVideo ? "video" : "photo") will be permanently deleted from Immich. This can't be undone."
+                 : "This \(item.isVideo ? "video" : "photo") will be deleted from the library. It will be in Recently Deleted.")
+        }
+        .alert("New Album", isPresented: present($albumFor), presenting: albumFor) { item in
+            TextField("Name", text: $albumName)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") {
+                let name = albumName.trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty { act { try await store.createAlbum(named: name, with: item) } }
+            }
+        }
+        .alert("Something went wrong", isPresented: present($actionError)) {
+        } message: {
+            Text(actionError ?? "")
+        }
+    }
+
+    /// The grid with its bars, apart from the sheets over it.
+    private var page: some View {
         let shown = items
         let overPhotos = scrolled > 8 && !shown.isEmpty
-        GeometryReader { proxy in
+        return GeometryReader { proxy in
             ScrollView {
                 if let cover = results?.cover {
                     VStack(spacing: 2) {
@@ -148,8 +182,10 @@ struct LibraryView: View {
                 }
                 scrolled = edge.offset
                 atEnd = edge.atEnd
-                if scrolling && !folded && leave != nil && edge.below > 60 && abs(edge.offset - old.offset) > 1 {
-                    withAnimation(Self.folding) { folded = true }
+                // Older photos bring up Years and Months, and heading back to the newest puts them away.
+                if let bar, scrolling, abs(edge.offset - old.offset) > 1, edge.below > 60 {
+                    let older = edge.offset < old.offset
+                    if bar.folded != older { bar.folded = older }
                 }
             }
             .onScrollGeometryChange(for: CGFloat.self) {
@@ -177,7 +213,7 @@ struct LibraryView: View {
             store.source = .all
             store.categories = []
             store.showScreenshots = true
-            scale = .all
+            bar?.scale = .all
             selecting = false
             selected = []
             Task {
@@ -196,43 +232,10 @@ struct LibraryView: View {
                 if store.nudged == id { store.nudged = nil }
             }
         }
+        .onChange(of: bar?.bottomRequests ?? 0, toNewest)
         .onChange(of: layout) {
             touched = false
             position = ScrollPosition()
-        }
-        .sheet(item: $dating) { item in
-            DateSheet(date: item.date) { date in act { try await store.setDate(date, of: item) } }
-        }
-        .sheet(item: $locating) { item in
-            LocationSheet(item: item) { place in act { try await store.setLocation(place, of: item) } }
-        }
-        .confirmationDialog(
-            "This photo is only on Immich.", isPresented: present($hiding), titleVisibility: .visible, presenting: hiding
-        ) { item in
-            Button("Move to Immich Archive", role: .destructive) {
-                act { try await store.hide(item) }
-            }
-        }
-        .confirmationDialog("", isPresented: present($trashing), titleVisibility: .hidden, presenting: trashing) { item in
-            Button(item.isVideo ? "Delete Video" : "Delete Photo", role: .destructive) {
-                act { try await store.delete(item) }
-            }
-        } message: { item in
-            Text(store.isTrashed(item)
-                 ? "This \(item.isVideo ? "video" : "photo") will be permanently deleted from Immich. This can't be undone."
-                 : "This \(item.isVideo ? "video" : "photo") will be deleted from the library. It will be in Recently Deleted.")
-        }
-        .alert("New Album", isPresented: present($albumFor), presenting: albumFor) { item in
-            TextField("Name", text: $albumName)
-            Button("Cancel", role: .cancel) {}
-            Button("Create") {
-                let name = albumName.trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty { act { try await store.createAlbum(named: name, with: item) } }
-            }
-        }
-        .alert("Something went wrong", isPresented: present($actionError)) {
-        } message: {
-            Text(actionError ?? "")
         }
         .fullScreenCover(item: $opened) { opened in
             PhotoViewer(store: store, client: client, start: opened.id, source: results?.items) { id in
@@ -272,53 +275,43 @@ struct LibraryView: View {
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .overlay { if shown.isEmpty { emptyState } }
         .overlay {
-            if leave != nil {
-                DateScales(scale: $scale, items: shown, client: client,
+            if let bar {
+                @Bindable var bar = bar
+                DateScales(scale: $bar.scale, items: shown, client: client,
                            gridDate: { atEnd ? nil : topDate },
                            reveal: reveal)
             }
         }
         .safeAreaBar(edge: .bottom) {
-            if selecting {
-                if selectionBarShown {
-                    if let bar = results?.selectionBar { bar($selecting, $selected) } else { selectionBar }
-                }
-            } else if let leave {
-                LibraryBar(collapsed: folded, scale: $scale) {
-                    // Years and Months only exist while folded.
-                    scale = .all
-                    // A scroll still coasting under Years or Months mustn't fold them straight back.
-                    scrolling = false
-                    withAnimation(Self.folding) { folded = false }
-                } collections: {
-                    leave(false)
-                } search: {
-                    // Search only opens as it should with the system's bar there to open from.
-                    handingOver = true
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(60))
-                        leave(true)
-                    }
-                }
-                .opacity(handingOver ? 0 : 1)
-                // Sits as low as the system's bar does.
-                .padding(.bottom, -13)
+            if selecting && selectionBarShown {
+                if let bar = results?.selectionBar { bar($selecting, $selected) } else { selectionBar }
             }
         }
-        // Back from Search, which leaves the system's bar showing until now.
-        .onAppear { handingOver = false }
-        // The library draws its own bar, and a selection has one of its own.
-        .toolbarVisibility(selecting || (leave != nil && !handingOver) ? .hidden : .automatic, for: .tabBar)
+        // A selection has a bar of its own.
+        .toolbarVisibility(selecting ? .hidden : .automatic, for: .tabBar)
         .onChange(of: selecting) {
+            bar?.selecting = selecting
             guard selecting else { return selectionBarShown = false }
-            // The library's own bar swaps at once. Elsewhere the system's tab bar has to leave first.
-            guard leave == nil else { return selectionBarShown = true }
+            // The tab bar has to leave first.
             Task {
                 try? await Task.sleep(for: .milliseconds(80))
                 selectionBarShown = selecting
             }
         }
         .sharing(exporter)
+    }
+
+    /// Pressing Library again goes to the newest photo.
+    private func toNewest() {
+        guard bar != nil, zooming == nil, drag == nil else { return }
+        bar?.scale = .all
+        bar?.folded = false
+        touched = false
+        // Let go of the last place, or asking for the same edge again does nothing.
+        position = ScrollPosition()
+        Task {
+            withAnimation(.smooth(duration: 0.45)) { position.scrollTo(edge: .bottom) }
+        }
     }
 
     /// Puts a photo's row at the top, or as near as the end of the grid allows. Worked out here
@@ -334,8 +327,6 @@ struct LibraryView: View {
             position = ScrollPosition()
         }
     }
-
-    private static let folding = Animation.bouncy(duration: 0.45, extraBounce: 0.04)
 
     private func grid(_ shown: [LibraryItem], width: CGFloat) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: columnCount), spacing: 2) {
@@ -519,7 +510,7 @@ struct LibraryView: View {
                 .contextMenu {
                     menu(for: item)
                 } preview: {
-                    ItemPreview(item: item, client: client) {
+                    ItemPreview(item: item, client: client, tallest: 330) {
                         instantly { opened = Opened(id: item.id) }
                     }
                 }
@@ -763,7 +754,7 @@ struct LibraryView: View {
         return FilterMenu(categories: $store.categories, sort: $store.sort, source: $store.source,
                           screenshots: $store.showScreenshots, columnCount: $libraryColumns, aspectGrid: $aspectGrid,
                           steps: steps, zoom: zoomGrid,
-                          reload: { Task { await store.loadServer() } }, signOut: session.logOut, joined: joined)
+                          joined: joined)
     }
 
     private func endSelecting() {

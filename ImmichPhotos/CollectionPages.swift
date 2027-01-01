@@ -25,6 +25,7 @@ struct CollectionTile<Picture: View>: View {
             }
             .clipShape(.rect(cornerRadius: side > 150 ? 22 : 16))
             .contentShape(.rect)
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: side > 150 ? 22 : 16))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
     }
@@ -267,7 +268,7 @@ private struct CardGrid<Content: View>: View {
             .padding(.horizontal)
         }
         .onGeometryChange(for: CGFloat.self) { ($0.size.width - 40) / 2 } action: { side = max($0, 1) }
-        .safeAreaBar(edge: .top) { PageTitle(title: title, back: { dismiss() }) }
+        .fadingTopBar { PageTitle(title: title, back: { dismiss() }) }
         .toolbarVisibility(.hidden, for: .navigationBar)
         .background(SwipeBack())
     }

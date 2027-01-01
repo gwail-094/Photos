@@ -322,7 +322,10 @@ struct CollectionsView: View {
     private func row(@ViewBuilder _ content: () -> some View) -> some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 8, content: content)
+                .scrollTargetLayout()
         }
+        .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
+        .scrollClipDisabled()
         .contentMargins(.horizontal, 16, for: .scrollContent)
         .scrollIndicators(.hidden)
     }
@@ -455,7 +458,7 @@ struct CollectionsView: View {
 
     @ViewBuilder private func pinPreview(_ key: String, items: [LibraryItem]) -> some View {
         if let pin = PinnedItem(rawValue: key) {
-            pinCard(pin, items: items)
+            pinCard(pin, items: items, side: 280)
                 .background { TapOpens { open(pin.place, locked: pin.locked) } }
         } else if let album = data.albums.first(where: { Pins.key(album: $0.collection) == key }) {
             AlbumTile(card: album, item: cover(album, in: items), client: client, side: 280)
@@ -466,13 +469,13 @@ struct CollectionsView: View {
         }
     }
 
-    private func pinCard(_ pin: PinnedItem, items: [LibraryItem]) -> some View {
+    private func pinCard(_ pin: PinnedItem, items: [LibraryItem], side: CGFloat? = nil) -> some View {
         // Nothing of a locked collection shows on the page.
         let matches = pin.locked ? [] : CollectionPage.items(for: pin.place, in: items, store: store)
         return Button {
             open(pin.place, locked: pin.locked)
         } label: {
-            CollectionTile(title: pin.rawValue, side: tile) {
+            CollectionTile(title: pin.rawValue, side: side ?? tile) {
                 if pin == .saved && !matches.isEmpty {
                     Collage(items: matches, client: client)
                 } else if let last = matches.last {
@@ -671,6 +674,7 @@ struct CollectionsView: View {
                                 .frame(width: max(width * 0.6, 100), height: 40)
                                 .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 10))
                                 .contentShape(.rect)
+                                .contentShape(.contextMenuPreview, .rect(cornerRadius: 10))
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -685,7 +689,10 @@ struct CollectionsView: View {
                     }
                 }
             }
+            .scrollTargetLayout()
         }
+        .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
+        .scrollClipDisabled()
         .contentMargins(.horizontal, 16, for: .scrollContent)
         .scrollIndicators(.hidden)
     }

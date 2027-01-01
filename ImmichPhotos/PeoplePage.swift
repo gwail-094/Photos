@@ -22,15 +22,14 @@ struct PeopleGroup: Codable, Hashable, Identifiable {
         (try? JSONEncoder().encode(groups)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
     }
 
-    /// The photos all of them are in.
+    /// The photos any of them is in.
     @MainActor func photos(in store: LibraryStore) async -> Set<String> {
-        var shared: Set<String>?
+        var all = Set<String>()
         for member in members {
-            let theirs = Set((try? await store.client.search("metadata", ["personIds": [member], "size": 1000])) ?? [])
-            shared = shared?.intersection(theirs) ?? theirs
+            let person = SearchCollection(kind: .person, name: "", key: member)
+            all.formUnion(await SearchModel.members(of: person, store: store))
         }
-        let wanted = shared ?? []
-        return Set(store.items.filter { $0.immichID.map(wanted.contains) == true }.map(\.id))
+        return all
     }
 }
 
@@ -68,6 +67,7 @@ struct PersonCard: View {
             }
             .clipShape(.rect(cornerRadius: 16))
             .contentShape(.rect)
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: 16))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(person.name.isEmpty ? "Unnamed person" : person.name)
     }
@@ -208,7 +208,7 @@ struct PeoplePage: View {
             .padding(.bottom, 12)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .safeAreaBar(edge: .top) { header }
+        .fadingTopBar { header }
         .toolbarVisibility(.hidden, for: .navigationBar)
         .background(SwipeBack())
         .sheet(isPresented: $choosing) {
@@ -292,7 +292,9 @@ struct PeoplePage: View {
                     }
                 }
             }
+            .scrollTargetLayout()
         }
+        .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
         .scrollIndicators(.hidden)
         .scrollClipDisabled()
     }

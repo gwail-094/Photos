@@ -414,14 +414,16 @@ struct InfoPanel: View {
                             if settled {
                                 Map(initialPosition: .region(MKCoordinateRegion(
                                     center: place, latitudinalMeters: 1500, longitudinalMeters: 1500)),
-                                    interactionModes: []) {
-                                    Marker("", coordinate: place).tint(.blue)
-                                }
+                                    interactionModes: [])
                                 .mapStyle(satellite ? .hybrid(elevation: .realistic) : .standard)
                                 .id("\(place.latitude) \(place.longitude)")
                             }
                         }
                         .clipShape(.rect(cornerRadius: 10))
+                        // The map is centred on the photo's place, so the pin's tip goes in the middle.
+                        .overlay {
+                            if settled { PlacePin().offset(y: -21).allowsHitTesting(false) }
+                        }
                         .overlay {
                             Color.clear
                                 .contentShape(.rect)
@@ -490,6 +492,27 @@ struct InfoPanel: View {
 private extension View {
     func card() -> some View {
         padding(14).background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))
+    }
+}
+
+private struct PlacePin: View {
+    var body: some View {
+        VStack(spacing: -3) {
+            Image(systemName: "mappin")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(.blue, in: .circle)
+                .overlay { Circle().stroke(.white, lineWidth: 2) }
+            Path { path in
+                path.addLines([.zero, CGPoint(x: 12, y: 0), CGPoint(x: 6, y: 11)])
+                path.closeSubpath()
+            }
+            .fill(.blue)
+            .frame(width: 12, height: 11)
+        }
+        .shadow(radius: 3, y: 1)
+        .accessibilityLabel("Photo Location")
     }
 }
 
