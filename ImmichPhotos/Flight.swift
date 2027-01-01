@@ -9,6 +9,17 @@ enum Sharp {
         return cache
     }()
 
+    /// Keeps a screen-sized copy: moving a full original onto a new layer drops frames.
+    static func keep(_ image: UIImage, for id: String) {
+        let longest = max(image.size.width, image.size.height) * image.scale
+        guard longest > 2000 else { return cache.setObject(image, forKey: id as NSString) }
+        let factor = 2000 / longest * image.scale
+        let size = CGSize(width: image.size.width * factor, height: image.size.height * factor)
+        Task {
+            if let small = await image.byPreparingThumbnail(ofSize: size) { cache.setObject(small, forKey: id as NSString) }
+        }
+    }
+
     static func picture(_ id: String) -> UIImage? {
         Thumbnail.edited[id] ?? cache.object(forKey: id as NSString) ?? Thumbnail.cached(id)
     }
@@ -76,4 +87,19 @@ func instantly(_ change: () -> Void) {
     var transaction = Transaction()
     transaction.disablesAnimations = true
     withTransaction(transaction, change)
+}
+
+/// Which photo is out of its place in the grid. Apart from the grid, so it isn't all redrawn.
+@MainActor @Observable
+final class Lifted {
+    var id: String?
+}
+
+struct HiddenWhileLifted: ViewModifier {
+    let lifted: Lifted
+    let id: String
+
+    func body(content: Content) -> some View {
+        content.opacity(lifted.id == id ? 0 : 1)
+    }
 }

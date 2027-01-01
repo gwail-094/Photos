@@ -161,7 +161,7 @@ struct InfoPanel: View {
     /// How round the photo is where it starts.
     let corner: CGFloat
     /// The video that is playing, which goes on playing here.
-    let player: AVPlayer?
+    let video: PlayerSurface.Surface?
     let adjustDate: () -> Void
     let adjustLocation: () -> Void
     let close: () -> Void
@@ -189,7 +189,7 @@ struct InfoPanel: View {
     static let sliding = Animation.spring(duration: 0.38, bounce: 0)
 
     init(item: LibraryItem, client: ImmichClient, version: Int, closing: Bool, resting: CGRect,
-         motion: InfoMotion, held: Bool, corner: CGFloat, player: AVPlayer?,
+         motion: InfoMotion, held: Bool, corner: CGFloat, video: PlayerSurface.Surface?,
          adjustDate: @escaping () -> Void, adjustLocation: @escaping () -> Void, close: @escaping () -> Void,
          failed: @escaping (String) -> Void, typing: @escaping (Bool) -> Void, leaving: @escaping () -> Void) {
         self.item = item
@@ -200,7 +200,7 @@ struct InfoPanel: View {
         self.motion = motion
         self.held = held
         self.corner = corner
-        self.player = player
+        self.video = video
         self.adjustDate = adjustDate
         self.adjustLocation = adjustLocation
         self.close = close
@@ -212,24 +212,27 @@ struct InfoPanel: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let full = min(proxy.size.width / item.aspect, proxy.size.height)
-            let shown = min(full, proxy.size.height * 0.56)
+            let shown = min(resting.height, proxy.size.height * 0.56)
             let way = motion.progress
-            let width = resting.width + (proxy.size.width - resting.width) * way
-            let height = resting.height + (shown - resting.height) * way
+            // It keeps its size and only moves. A tall one ends with its middle showing.
+            let end = (shown - resting.height) / 2
             ScrollView {
                 VStack(spacing: 10) {
                     // The room it takes never changes, so the cards aren't laid out again on every frame.
                     Color.clear
                         .frame(width: proxy.size.width, height: shown)
-                        .overlay(alignment: .top) {
+                        .overlay(alignment: .topLeading) {
                             picture
-                                .overlay { if let player { PlayerSurface(player: player) } }
-                                .frame(width: width, height: height)
+                                .overlay { if let video { MovableSurface(surface: video, holds: true) } }
+                                .frame(width: resting.width, height: resting.height)
                                 .clipShape(.rect(cornerRadius: corner * (1 - way)))
                                 .contentShape(.rect)
                                 .onTapGesture(perform: dismiss)
-                                .offset(y: resting.minY * (1 - way))
+                                .offset(x: resting.minX, y: resting.minY * (1 - way) + end * way)
+                        }
+                        // Cut off where the cards begin.
+                        .mask(alignment: .top) {
+                            Rectangle().frame(height: shown + (proxy.size.height - shown) * (1 - way))
                         }
                         .zIndex(1)
                     cards

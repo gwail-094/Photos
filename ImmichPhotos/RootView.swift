@@ -5,7 +5,6 @@ struct RootView: View {
     @State private var store: LibraryStore
     @State private var search = ""
     @State private var tab = Screen.library
-    @State private var bar = LibraryBarState()
     private enum Screen { case library, collections, search }
     /// Counts presses of the keyboard's search key.
     @State private var submitted = 0
@@ -19,7 +18,9 @@ struct RootView: View {
         TabView(selection: $tab) {
             Tab("Library", systemImage: "photo.fill.on.rectangle.fill", value: Screen.library) {
                 NavigationStack {
-                    LibraryView(store: store, client: client, bar: bar)
+                    LibraryView(store: store, client: client) { search in
+                        tab = search ? .search : .collections
+                    }
                         .navigationBarTitleDisplayMode(.inline)
                 }
             }
@@ -31,11 +32,6 @@ struct RootView: View {
                     .searchable(text: $search, prompt: "Search your library")
                     .onSubmit(of: .search) { submitted += 1 }
             }
-        }
-        // Scrolling back into older photos folds the tabs, as in Photos.
-        .tabBarMinimizeBehavior(.onScrollUp)
-        .tabViewBottomAccessory(isEnabled: tab == .library && bar.folded && !bar.selecting) {
-            ScaleAccessory(state: bar)
         }
         // Choosing Search goes straight to typing, as in Photos.
         .tabViewSearchActivation(.searchTabSelection)

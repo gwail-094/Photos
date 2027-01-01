@@ -4,6 +4,8 @@ import SwiftUI
 /// The video being watched: what the bar underneath shows and controls.
 @MainActor @Observable
 final class Playback {
+    /// The view showing the current video, for the info panel to borrow.
+    var surface: PlayerSurface.Surface?
     private(set) var player: AVPlayer?
     private(set) var time = 0.0
     private(set) var duration = 0.0
@@ -137,6 +139,14 @@ final class Playback {
 struct PlayerSurface: UIViewRepresentable {
     let player: AVPlayer
 
+    static func surface(for player: AVPlayer) -> Surface {
+        let view = Surface()
+        view.video.videoGravity = .resizeAspect
+        view.isUserInteractionEnabled = false
+        view.video.player = player
+        return view
+    }
+
     final class Surface: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var video: AVPlayerLayer { layer as! AVPlayerLayer }
@@ -151,6 +161,39 @@ struct PlayerSurface: UIViewRepresentable {
 
     func updateUIView(_ view: Surface, context: Context) {
         if view.video.player !== player { view.video.player = player }
+    }
+}
+
+/// The viewer's one view of a video, which the page and the info panel hand to each other.
+/// A second view of the same player would start out empty and flash the still picture.
+struct MovableSurface: UIViewRepresentable {
+    let surface: PlayerSurface.Surface
+    /// Whether the video belongs here at the moment.
+    let holds: Bool
+
+    final class Host: UIView {
+        var surface: PlayerSurface.Surface? { didSet { adopt() } }
+
+        func adopt() {
+            guard let surface else { return }
+            if surface.superview !== self { addSubview(surface) }
+            surface.frame = bounds
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if surface?.superview === self { surface?.frame = bounds }
+        }
+    }
+
+    func makeUIView(context: Context) -> Host {
+        let host = Host()
+        host.isUserInteractionEnabled = false
+        return host
+    }
+
+    func updateUIView(_ host: Host, context: Context) {
+        host.surface = holds ? surface : nil
     }
 }
 

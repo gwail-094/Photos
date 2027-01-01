@@ -49,12 +49,15 @@ struct MediaPage: View {
     let chrome: Bool
     /// Being flipped past in the thumbnail strip: the small picture will do.
     var passing = false
+    /// The info panel has this page's video.
+    var lent = false
     let onTap: () -> Void
     let onZoom: () -> Void
     var onZoomed: (Bool) -> Void = { _ in }
 
     @State private var image: UIImage?
     @State private var player: AVPlayer?
+    @State private var surface: PlayerSurface.Surface?
     @State private var hasOriginal = false
 
     var body: some View {
@@ -78,7 +81,7 @@ struct MediaPage: View {
             }
         }
         .onChange(of: image) { _, image in
-            if let image { Sharp.cache.setObject(image, forKey: item.id as NSString) }
+            if let image { Sharp.keep(image, for: item.id) }
         }
         // The original is large, so only the photo being looked at gets it.
         .task(id: isCurrent && !passing) {
@@ -90,7 +93,13 @@ struct MediaPage: View {
         // Only the page being looked at plays.
         .onChange(of: [isCurrent, player != nil], initial: true) {
             guard let player else { return }
-            if isCurrent { playback.attach(player) } else { playback.detach(player) }
+            if surface == nil { surface = PlayerSurface.surface(for: player) }
+            if isCurrent {
+                playback.attach(player)
+                playback.surface = surface
+            } else {
+                playback.detach(player)
+            }
         }
         .onDisappear { if let player { playback.detach(player) } }
     }
@@ -103,7 +112,7 @@ struct MediaPage: View {
             if let poster = Sharp.picture(item.id) {
                 Color.clear.overlay { Image(uiImage: poster).resizable().scaledToFill() }
             }
-            if let player { PlayerSurface(player: player) }
+            if let surface { MovableSurface(surface: surface, holds: !lent) }
         }
         .frame(width: frame.width, height: frame.height)
         .clipShape(.rect(cornerRadius: PhotoLayout.corner(of: frame, screen: screen, chrome: chrome)))

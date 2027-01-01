@@ -18,11 +18,15 @@ struct LibraryView: View {
     let store: LibraryStore
     let client: ImmichClient
     var results: GridResults?
-    /// Only the library itself shares the tab bar's accessory.
-    var bar: LibraryBarState? = nil
+    /// Leaves for another tab. Only the library itself has its own bar.
+    var leave: ((_ search: Bool) -> Void)? = nil
 
-    private var scale: LibraryScale { bar?.scale ?? .all }
+    /// The tabs are folded into a button, with Years, Months and All beside it.
+    @State private var folded = false
+    @State private var scale = LibraryScale.all
     @State private var scrolling = false
+    /// Handing over to the system's bar on the way to Search.
+    @State private var handingOver = false
 
     @Environment(Session.self) private var session
     @Environment(\.displayScale) private var displayScale
@@ -47,7 +51,7 @@ struct LibraryView: View {
     @State private var frames = Frames()
     @State private var opened: Opened?
     /// The photo that is out of its place in the grid, in the viewer or on its way.
-    @State private var lifted: String?
+    @State private var lifted = Lifted()
 
     // Where the grid is, for the header and for drag selection.
     @State private var position = ScrollPosition()
@@ -144,10 +148,8 @@ struct LibraryView: View {
                 }
                 scrolled = edge.offset
                 atEnd = edge.atEnd
-                // Older photos fold the tabs, and heading back to the newest opens them, as the system does.
-                if let bar, scrolling, abs(edge.offset - old.offset) > 1, edge.below > 60 {
-                    let older = edge.offset < old.offset
-                    if bar.folded != older { bar.folded = older }
+                if scrolling && !folded && leave != nil && edge.below > 60 && abs(edge.offset - old.offset) > 1 {
+                    withAnimation(Self.folding) { folded = true }
                 }
             }
             .onScrollGeometryChange(for: CGFloat.self) {
@@ -221,7 +223,7 @@ struct LibraryView: View {
         }
         .fullScreenCover(item: $opened) { opened in
             PhotoViewer(store: store, client: client, start: opened.id, source: results?.items) { id in
-                lifted = id
+                lifted.id = id
                 // One that is off screen is scrolled to, so there is somewhere to zoom back to.
                 if frames.byID[id].map(gridFrame.intersects) != true { position.scrollTo(id: id, anchor: .center) }
             } onClose: {
@@ -230,7 +232,7 @@ struct LibraryView: View {
             } cellFrame: { id in
                 frames.byID[id].flatMap { gridFrame.intersects($0) && UIScreen.main.bounds.intersects($0) ? $0 : nil }
             } onLanded: {
-                lifted = nil
+                lifted.id = nil
             }
         }
         // The cover reaches the top of the screen.
@@ -257,23 +259,47 @@ struct LibraryView: View {
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .overlay { if shown.isEmpty { emptyState } }
         .overlay {
-            if let bar {
-                @Bindable var bar = bar
-                DateScales(scale: $bar.scale, items: shown, client: client,
+            if leave != nil {
+                DateScales(scale: $scale, items: shown, client: client,
                            gridDate: { atEnd ? nil : topDate },
                            reveal: reveal)
             }
         }
         .safeAreaBar(edge: .bottom) {
-            if selecting && selectionBarShown {
-                if let bar = results?.selectionBar { bar($selecting, $selected) } else { selectionBar }
+            if selecting {
+                if selectionBarShown {
+                    if let bar = results?.selectionBar { bar($selecting, $selected) } else { selectionBar }
+                }
+            } else if let leave {
+                LibraryBar(collapsed: folded, scale: $scale) {
+                    // Years and Months only exist while folded.
+                    scale = .all
+                    // A scroll still coasting under Years or Months mustn't fold them straight back.
+                    scrolling = false
+                    withAnimation(Self.folding) { folded = false }
+                } collections: {
+                    leave(false)
+                } search: {
+                    // Search only opens as it should with the system's bar there to open from.
+                    handingOver = true
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(60))
+                        leave(true)
+                    }
+                }
+                .opacity(handingOver ? 0 : 1)
+                // Sits as low as the system's bar does.
+                .padding(.bottom, -13)
             }
         }
-        // A selection has a bar of its own.
-        .toolbarVisibility(selecting ? .hidden : .automatic, for: .tabBar)
+        // Back from Search, which leaves the system's bar showing until now.
+        .onAppear { handingOver = false }
+        // The library draws its own bar, and a selection has one of its own.
+        .toolbarVisibility(selecting || (leave != nil && !handingOver) ? .hidden : .automatic, for: .tabBar)
         .onChange(of: selecting) {
-            bar?.selecting = selecting
             guard selecting else { return selectionBarShown = false }
+            // The library's own bar swaps at once. Elsewhere the system's tab bar has to leave first.
+            guard leave == nil else { return selectionBarShown = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(80))
                 selectionBarShown = selecting
@@ -295,6 +321,8 @@ struct LibraryView: View {
             position = ScrollPosition()
         }
     }
+
+    private static let folding = Animation.bouncy(duration: 0.45, extraBounce: 0.04)
 
     private func grid(_ shown: [LibraryItem], width: CGFloat) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: columnCount), spacing: 2) {
@@ -532,7 +560,7 @@ struct LibraryView: View {
                 if selected.remove(item.id) == nil { selected.insert(item.id) }
             }
             // Its picture is in the viewer while that is open.
-            .opacity(lifted == item.id ? 0 : 1)
+            .modifier(HiddenWhileLifted(lifted: lifted, id: item.id))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.byID[item.id] = $0 }
             .onDisappear { frames.byID[item.id] = nil }
     }

@@ -1,5 +1,43 @@
 import SwiftUI
 
+/// A pull down to close. Only the few things that move with it read it, so the viewer
+/// isn't rebuilt on every frame of the drag.
+@MainActor @Observable
+private final class Pull {
+    var active = false
+    var offset = CGSize.zero
+
+    func reset() {
+        active = false
+        offset = .zero
+    }
+
+    func scale(in height: CGFloat) -> CGFloat { max(1 - max(offset.height, 0) / max(height, 1), 0.5) }
+    func fade(in height: CGFloat) -> Double { max(1 - max(offset.height, 0) * 1.5 / max(height, 1), 0) }
+}
+
+private struct Pulled: ViewModifier {
+    let pull: Pull
+    let height: CGFloat
+
+    func body(content: Content) -> some View {
+        content.scaleEffect(pull.scale(in: height)).offset(pull.offset)
+    }
+}
+
+private struct PulledFade: ViewModifier {
+    let pull: Pull
+    let height: CGFloat
+    let progress: Double
+    /// The background behind the photo, which thins out more slowly than the buttons.
+    var behind = false
+
+    func body(content: Content) -> some View {
+        let fade = pull.fade(in: height)
+        content.opacity(progress * (behind ? fade : max(fade * 2 - 1, 0)))
+    }
+}
+
 struct PhotoViewer: View {
     let store: LibraryStore
     let client: ImmichClient
@@ -20,8 +58,7 @@ struct PhotoViewer: View {
     @State private var landed = false
     /// How much of the viewer is there, from 0 over the grid to 1.
     @State private var progress = 0.0
-    /// A pull down to close, while the finger is on the screen.
-    @State private var pull: CGSize?
+    @State private var pull = Pull()
     @State private var closing = false
     @State private var motion = InfoMotion()
     @State private var playback = Playback()
@@ -78,9 +115,8 @@ struct PhotoViewer: View {
     var body: some View {
         let items = list
         pager(items)
-            .scrollDisabled(pull != nil)
-            .scaleEffect(pullScale)
-            .offset(pull ?? .zero)
+            .scrollDisabled(pull.active)
+            .modifier(Pulled(pull: pull, height: screen.height))
             // While the details are up, they show the photo themselves.
             .opacity(landed && !closing && !showInfo ? 1 : 0)
             .animation(nil, value: landed)
@@ -93,7 +129,8 @@ struct PhotoViewer: View {
                     InfoPanel(item: item, client: client, version: infoVersion, closing: infoClosing,
                               resting: restingFrame(aspect: item.aspect), motion: motion, held: raising,
                               corner: corner(for: item.aspect),
-                              player: item.isVideo ? playback.player : nil) {
+                              video: item.isVideo && playback.surface?.video.player === playback.player
+                                  ? playback.surface : nil) {
                         dating = item
                     } adjustLocation: {
                         locating = item
@@ -113,7 +150,7 @@ struct PhotoViewer: View {
             .ignoresSafeArea()
             .safeAreaInset(edge: .top) {
                 if !chromeHidden {
-                    topBar.opacity(chromeOpacity).modifier(Away(when: showInfo && !infoClosing))
+                    topBar.modifier(PulledFade(pull: pull, height: screen.height, progress: progress)).modifier(Away(when: showInfo && !infoClosing))
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -137,19 +174,19 @@ struct PhotoViewer: View {
                                 .opacity(playback.scrubbing ? 0 : 1)
                         }
                     }
-                    .opacity(chromeOpacity)
+                    .modifier(PulledFade(pull: pull, height: screen.height, progress: progress))
                 }
             }
             // Fading this, not the whole screen, leaves the grid visible behind the photo.
             .background {
                 (chromeHidden ? Color.black : Color(.systemBackground))
-                    .opacity(progress * pullFade)
+                    .modifier(PulledFade(pull: pull, height: screen.height, progress: progress, behind: true))
                     .ignoresSafeArea()
             }
             .allowsHitTesting(!closing)
             .presentationBackground(.clear)
             .overlay(alignment: .bottomTrailing) {
-                if !chromeHidden && !typing && !readOnly { trash.opacity(playback.scrubbing ? 0 : chromeOpacity) }
+                if !chromeHidden && !typing && !readOnly { trash.opacity(playback.scrubbing ? 0 : 1).modifier(PulledFade(pull: pull, height: screen.height, progress: progress)) }
             }
             .overlay {
                 if let editing {
@@ -265,10 +302,6 @@ struct PhotoViewer: View {
 
     private static let fading = Animation.smooth(duration: Flight.duration)
 
-    private var pullScale: CGFloat { max(1 - max(pull?.height ?? 0, 0) / max(screen.height, 1), 0.5) }
-    private var pullFade: Double { max(1 - max(pull?.height ?? 0, 0) * 1.5 / max(screen.height, 1), 0) }
-    private var chromeOpacity: Double { progress * (pull == nil ? 1 : max(pullFade * 2 - 1, 0)) }
-
     /// The shape of the picture in hand, which an edit can have changed.
     private func shape(_ image: UIImage?) -> CGFloat {
         if let image, image.size.height > 0 { image.size.width / image.size.height } else { item?.aspect ?? 1 }
@@ -277,27 +310,32 @@ struct PhotoViewer: View {
     private func open() {
         guard progress == 0, !closing else { return }
         onShowing(current)
-        // In a short list the pager can come up on its first page. It is hidden until the
-        // photo lands, so ask again once it has been laid out.
-        Task {
-            pagerID = nil
-            await Task.yield()
-            pagerID = current
-        }
         // Without a thumbnail to fly from, or a picture to fly, just fade in.
         guard let from = cellFrame(current), let picture = Sharp.picture(current) else {
             landed = true
             withAnimation(Self.fading) { progress = 1 }
+            Task { await repage() }
             return
         }
         flight.lift(picture, at: from, radius: 0)
         let aspect = shape(picture)
         flight.fly(to: restingFrame(aspect: aspect), radius: corner(for: aspect)) {
-            guard !closing else { return }
-            landed = true
-            flight.land()
+            Task {
+                await repage()
+                guard !closing else { return }
+                landed = true
+                flight.land()
+            }
         }
         withAnimation(Self.fading) { progress = 1 }
+    }
+
+    /// In a short list the pager can come up on its first page. Asking again while it is still
+    /// hidden, and after the flight, keeps that work out of the animation.
+    private func repage() async {
+        pagerID = nil
+        await Task.yield()
+        pagerID = current
     }
 
     private func close() {
@@ -306,11 +344,13 @@ struct PhotoViewer: View {
         showInfo = false
         playback.pause()
         let picture = Sharp.picture(current)
+        let pullScale = pull.scale(in: screen.height)
+        let pullFade = pull.fade(in: screen.height)
         // Start from wherever the photo is now, including a pull or a flight still under way.
         if !flight.isUp || landed {
             let rest = restingFrame(aspect: shape(picture))
             let size = CGSize(width: rest.width * pullScale, height: rest.height * pullScale)
-            let move = pull ?? .zero
+            let move = pull.offset
             let center = CGPoint(x: screen.width / 2 + (rest.midX - screen.width / 2) * pullScale + move.width,
                                  y: screen.height / 2 + (rest.midY - screen.height / 2) * pullScale + move.height)
             flight.lift(picture, at: CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
@@ -319,7 +359,7 @@ struct PhotoViewer: View {
         }
         onShowing(current)  // brings its thumbnail on screen if you swiped far
         progress *= pullFade
-        pull = nil
+        pull.reset()
         Task {
             // A cell just scrolled to needs a moment to report where it is.
             if cellFrame(current) == nil { try? await Task.sleep(for: .milliseconds(50)) }
@@ -361,16 +401,16 @@ struct PhotoViewer: View {
 
     /// Pull the photo down to close: it shrinks and follows the finger.
     private var pullDown: VerticalPull {
-        VerticalPull(up: false, isEnabled: pull != nil || (!zoomed && !showInfo && editing == nil && !closing)) {
-            pull = .zero
+        VerticalPull(up: false, isEnabled: pull.active || (!zoomed && !showInfo && editing == nil && !closing)) {
+            pull.active = true
         } moved: { move in
-            if pull != nil { pull = move }
+            if pull.active { pull.offset = move }
         } ended: { end in
-            guard pull != nil else { return }
+            guard pull.active else { return }
             if let end, end.speed > 500 || (end.distance > screen.height * 0.18 && end.speed > -100) {
                 close()
             } else {
-                withAnimation(Self.fading) { pull = nil }
+                withAnimation(Self.fading) { pull.reset() }
             }
         }
     }
@@ -383,7 +423,8 @@ struct PhotoViewer: View {
             LazyHStack(spacing: 0) {
                 ForEach(items) { item in
                     MediaPage(item: item, client: client, isCurrent: item.id == current, playback: playback,
-                              chrome: !chromeHidden, passing: scrubbingStrip) {
+                              chrome: !chromeHidden, passing: scrubbingStrip,
+                              lent: showInfo && item.id == current) {
                         slideshow = false
                         withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() }
                     } onZoom: {
