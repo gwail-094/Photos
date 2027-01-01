@@ -15,6 +15,7 @@ struct AlbumMenu: ViewModifier {
     @State private var adding = false
     @State private var deleting = false
     @State private var error: String?
+    @State private var linking: LinkTarget?
 
     func body(content: Content) -> some View {
         let key = Pins.key(album: card.collection)
@@ -23,6 +24,9 @@ struct AlbumMenu: ViewModifier {
             .contextMenu {
                 Button("Edit Title and Photos", systemImage: "pencil") { editing = true }
                 Button("Add Photos", systemImage: "plus") { adding = true }
+                if !card.collection.onDevice {
+                    Button("Create Link", systemImage: "link") { linking = LinkTarget(album: card.collection.key) }
+                }
                 Divider()
                 Button("Delete Album", systemImage: "trash", role: .destructive) {
                     // iOS asks for its own albums.
@@ -41,6 +45,7 @@ struct AlbumMenu: ViewModifier {
                                 isPresented: $deleting, titleVisibility: .visible) {
                 Button("Delete Album", role: .destructive) { delete() }
             }
+            .sharedLink($linking, client: store.client)
             .sheet(isPresented: $editing) {
                 AlbumEditor(store: store, album: card.collection, cover: cover) { _ in await changed() }
             }

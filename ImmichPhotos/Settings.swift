@@ -7,6 +7,9 @@ enum Preference {
     static let fullHDR = "viewFullHDR"
     static let zoomToFill = "zoomToFill"
     static let featured = "featuredContent"
+    static let originals = "loadOriginals"
+    /// Off until turned on, unlike the rest.
+    static let ratings = "ratingsControl"
 
     static func isOn(_ key: String) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? true
@@ -22,6 +25,7 @@ struct AccountSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var name = ""
+    @State private var storage: ImmichStorage?
 
     var body: some View {
         NavigationStack {
@@ -42,6 +46,17 @@ struct AccountSheet: View {
                     }
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
+                }
+                if let storage {
+                    Section("Server Storage") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ProgressView(value: min(max(storage.diskUsagePercentage / 100, 0), 1))
+                            Text("\(storage.diskUse) of \(storage.diskSize) used")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
                 }
                 Section("App Settings") {
                     NavigationLink("Sharing") { SharingSettings(client: store.client) }
@@ -64,6 +79,8 @@ struct AccountSheet: View {
             }
         }
         .task { name = (try? await store.client.accountName()) ?? "" }
+        // A key without the permission for it just leaves the bar out.
+        .task { storage = try? await store.client.storage() }
     }
 
     private var counts: String {
@@ -78,6 +95,9 @@ private struct SharingSettings: View {
 
     var body: some View {
         List {
+            Section {
+                NavigationLink("Shared Links") { SharedLinksPage(client: client) }
+            }
             Section {
                 Link("Partner Sharing", destination: client.webPage("user-settings"))
             } header: {
@@ -98,6 +118,7 @@ private struct ViewSettings: View {
     @AppStorage(Preference.loop) private var loop = true
     @AppStorage(Preference.fullHDR) private var fullHDR = true
     @AppStorage(Preference.zoomToFill) private var zoomToFill = true
+    @AppStorage(Preference.ratings) private var ratings = false
 
     var body: some View {
         List {
@@ -115,6 +136,11 @@ private struct ViewSettings: View {
             }
             Section {
                 NavigationLink("Manage Keywords") { KeywordSettings(client: store.client) }
+            }
+            Section {
+                Toggle("Ratings Control", isOn: $ratings)
+            } footer: {
+                Text("Show star ratings in a photo's info, to set and view them.")
             }
         }
         .navigationTitle("View Options")
@@ -207,6 +233,7 @@ private struct ImmichSettings: View {
     @Environment(Session.self) private var session
     @State private var reloading = false
     @State private var leaving = false
+    @AppStorage(Preference.originals) private var originals = true
 
     var body: some View {
         @Bindable var store = store
@@ -232,6 +259,11 @@ private struct ImmichSettings: View {
                     }
                 }
                 .disabled(reloading)
+            }
+            Section {
+                Toggle("Load Original Photos", isOn: $originals)
+            } footer: {
+                Text("Off shows smaller versions, which saves mobile data. Zooming in still loads the original.")
             }
             Section {
                 Button("Sign Out", role: .destructive) { leaving = true }

@@ -64,13 +64,14 @@ struct MediaPage: View {
     @State private var player: AVPlayer?
     @State private var surface: PlayerSurface.Surface?
     @State private var hasOriginal = false
+    @State private var zoomed = false
 
     var body: some View {
         Group {
             if item.isVideo {
                 video
             } else if let image = image ?? Thumbnail.cached(item.id) {
-                ZoomableImage(image: image, chrome: chrome, onTap: onTap, onZoom: onZoom, onZoomed: onZoomed)
+                ZoomableImage(image: image, chrome: chrome, onTap: onTap, onZoom: onZoom) { zoomed = $0; onZoomed($0) }
             } else {
                 ProgressView()
             }
@@ -89,8 +90,10 @@ struct MediaPage: View {
             if let image { Sharp.keep(image, for: item.id) }
         }
         // The original is large, so only the photo being looked at gets it.
-        .task(id: isCurrent && !passing) {
+        .task(id: [isCurrent && !passing, zoomed]) {
             guard isCurrent && !passing && !item.isVideo else { return }
+            // To save data, a photo from the server can wait until it is zoomed into.
+            if !item.isOnDevice && !zoomed && !Preference.isOn(Preference.originals) { return }
             // Not for photos that are only swiped past.
             try? await Task.sleep(for: .milliseconds(250))
             if !Task.isCancelled { await loadOriginal() }

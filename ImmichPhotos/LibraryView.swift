@@ -31,6 +31,7 @@ struct LibraryView: View {
     @State private var selecting = false
     /// Follows `selecting` once the tab bar has left, so the two bars never show together.
     @State private var selectionBarShown = false
+    @State private var linking: LinkTarget?
     @State private var selected = Set<String>()
     @State private var topDate: Date?
     @State private var exporter = Exporter()
@@ -308,6 +309,7 @@ struct LibraryView: View {
             }
         }
         .sharing(exporter)
+        .sharedLink($linking, client: client)
     }
 
     /// Pressing Library again goes to the newest photo.
@@ -625,6 +627,9 @@ struct LibraryView: View {
             Button(item.isFavorite ? "Unfavorite" : "Favorite",
                    systemImage: item.isFavorite ? "heart.slash" : "heart") {
                 act { try await store.toggleFavorite(item) }
+            }
+            if let id = item.immichID, !store.isTrashed(item) {
+                Button("Create Link", systemImage: "link") { linking = LinkTarget(assets: [id]) }
             }
         }
         Section {

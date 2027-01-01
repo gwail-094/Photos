@@ -60,6 +60,7 @@ struct PhotoViewer: View {
     @State private var closing = false
     @State private var motion = InfoMotion()
     @State private var playback = Playback()
+    @State private var linking: LinkTarget?
     /// True while a finger is pulling the details up.
     @State private var raising = false
     @State private var places: [String: String] = [:]
@@ -266,6 +267,7 @@ struct PhotoViewer: View {
                 }
             }
             .sharing(exporter)
+            .sharedLink($linking, client: client)
             .alert("Something went wrong", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             } message: {
                 Text(error ?? "")
@@ -528,6 +530,9 @@ struct PhotoViewer: View {
             }
         }
         Section {
+            if let id = item.immichID, !store.isTrashed(item) {
+                Button("Create Link", systemImage: "link") { linking = LinkTarget(assets: [id]) }
+            }
             Button("Start Slideshow", systemImage: "play.rectangle") {
                 withAnimation { chromeHidden = true }
                 slideshow = true

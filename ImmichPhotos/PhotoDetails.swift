@@ -87,6 +87,7 @@ struct PhotoInfo {
     var place: CLLocationCoordinate2D?
     var caption = ""
     var keywords: [ImmichTag] = []
+    var rating: Int?
 
     static func load(_ item: LibraryItem, client: ImmichClient) async -> PhotoInfo {
         var info = PhotoInfo(name: PhotoDetails.fileName(of: item, client: client))
@@ -127,7 +128,9 @@ struct PhotoInfo {
         }
         // Captions and keywords live in Immich, also for a photo that is on the iPhone too.
         if let id = item.immichID {
-            info.caption = (try? await client.exif(id: id))?.description ?? ""
+            let exif = try? await client.exif(id: id)
+            info.caption = exif?.description ?? ""
+            info.rating = exif?.rating
             info.keywords = (try? await client.keywords(of: id)) ?? []
         }
         return info
@@ -183,6 +186,7 @@ struct InfoPanel: View {
     @State private var choosingKeywords = false
     @State private var showingMap = false
     @AppStorage("satelliteMap") private var satellite = false
+    @AppStorage(Preference.ratings) private var ratings = false
     @FocusState private var writing: Bool
     @State private var scroll = ScrollPosition()
 
@@ -463,11 +467,45 @@ struct InfoPanel: View {
             .disabled(item.immichID == nil || !loaded)
             .card()
 
+            if ratings && item.immichID != nil { stars }
+
             Label(!item.isOnDevice ? "Saved in Immich" : item.twin == nil ? "Stored on this iPhone" : "On this iPhone and in Immich",
                   systemImage: item.isOnDevice ? "iphone" : "cloud")
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .card()
+        }
+    }
+
+    /// Pressing the rating it already has takes it away.
+    private var stars: some View {
+        HStack(spacing: 0) {
+            ForEach(1...5, id: \.self) { star in
+                Button { rate(info.rating == star ? nil : star) } label: {
+                    Image(systemName: star <= (info.rating ?? 0) ? "star.fill" : "star")
+                        .font(.title3)
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel("\(star) star\(star == 1 ? "" : "s")")
+                .accessibilityAddTraits(star == info.rating ? .isSelected : [])
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.tint)
+        .disabled(!loaded)
+        .card()
+    }
+
+    private func rate(_ rating: Int?) {
+        guard let id = item.immichID else { return }
+        let before = info.rating
+        info.rating = rating
+        Task {
+            do { try await client.setRating(id: id, rating) } catch {
+                info.rating = before
+                failed("The rating wasn't saved. \(error.localizedDescription)")
+            }
         }
     }
 

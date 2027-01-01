@@ -34,6 +34,7 @@ struct ImmichExif: Decodable {
     let latitude: Double?
     let longitude: Double?
     let description: String?
+    let rating: Int?
 }
 
 /// A keyword. Immich calls them tags.
@@ -41,6 +42,24 @@ struct ImmichTag: Decodable, Identifiable {
     let id: String
     /// The full path, e.g. "Trips/Italy".
     let value: String
+}
+
+/// A link that shows photos to anyone who has it.
+struct ImmichLink: Decodable, Identifiable {
+    struct Album: Decodable { let albumName: String }
+    struct Asset: Decodable { let id: String }
+    let id: String
+    let key: String
+    let createdAt: String
+    let album: Album?
+    let assets: [Asset]
+}
+
+/// How full the server's disk is.
+struct ImmichStorage: Decodable {
+    let diskSize: String
+    let diskUse: String
+    let diskUsagePercentage: Double
 }
 
 /// One step of Immich's non-destructive editing.
@@ -167,6 +186,38 @@ struct ImmichClient {
     func webPage(_ path: String) -> URL {
         let root = baseURL.lastPathComponent == "api" ? baseURL.deletingLastPathComponent() : baseURL
         return path.isEmpty ? root : root.appending(path: path)
+    }
+
+    /// One to five stars, or none.
+    func setRating(id: String, _ rating: Int?) async throws {
+        try await send("PUT", "assets/\(id)", ["rating": rating.map { $0 as Any } ?? NSNull()])
+    }
+
+    func storage() async throws -> ImmichStorage {
+        try JSONDecoder().decode(ImmichStorage.self, from: await data(for: request("server/storage")))
+    }
+
+    /// A new link to an album, or else to the given photos.
+    func createLink(album: String?, assets: [String]) async throws -> URL {
+        struct Made: Decodable { let key: String }
+        var body: [String: Any] = ["type": album == nil ? "INDIVIDUAL" : "ALBUM"]
+        if let album { body["albumId"] = album } else { body["assetIds"] = assets }
+        var call = request("shared-links")
+        call.httpMethod = "POST"
+        call.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        call.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let made = try JSONDecoder().decode(Made.self, from: await data(for: call))
+        return page(forLink: made.key)
+    }
+
+    func page(forLink key: String) -> URL { webPage("share/\(key)") }
+
+    func sharedLinks() async throws -> [ImmichLink] {
+        try JSONDecoder().decode([ImmichLink].self, from: await data(for: request("shared-links")))
+    }
+
+    func delete(link id: String) async throws {
+        try await send("DELETE", "shared-links/\(id)", [:])
     }
 
     func delete(keyword id: String) async throws {
