@@ -42,6 +42,7 @@ extension LibraryStore {
 
     /// Hides an iPhone photo, or archives one that is only on Immich.
     func hide(_ item: LibraryItem) async throws {
+        if isArchived(item) { return try await unhide([item]) }
         switch item.source {
         case .device(let asset):
             try await PHPhotoLibrary.shared().performChanges {
@@ -56,6 +57,7 @@ extension LibraryStore {
 
     /// Several at once, so that iOS only asks once.
     func hide(_ many: [LibraryItem]) async throws {
+        if many.allSatisfy(isArchived) { return try await unhide(many) }
         let assets = many.compactMap { if case .device(let asset) = $0.source { asset } else { nil } }
         if !assets.isEmpty {
             try await PHPhotoLibrary.shared().performChanges {

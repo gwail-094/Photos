@@ -176,13 +176,24 @@ struct LibraryView: View {
             // Any filter could be hiding it.
             store.source = .all
             store.categories = []
+            store.showScreenshots = true
+            scale = .all
+            selecting = false
+            selected = []
             Task {
                 try? await Task.sleep(for: .milliseconds(350))
                 touched = true
                 position.scrollTo(id: id, anchor: .center)
-                try? await Task.sleep(for: .milliseconds(300))
+                // The pictures around it need a moment to load.
+                try? await Task.sleep(for: .milliseconds(450))
                 position = ScrollPosition()
                 store.reveal = nil
+                Dissolve.finish()
+                // Once whatever was on top has faded away.
+                try? await Task.sleep(for: .milliseconds(300))
+                store.nudged = id
+                try? await Task.sleep(for: .milliseconds(1200))
+                if store.nudged == id { store.nudged = nil }
             }
         }
         .onChange(of: layout) {
@@ -207,7 +218,9 @@ struct LibraryView: View {
                 act { try await store.delete(item) }
             }
         } message: { item in
-            Text("This \(item.isVideo ? "video" : "photo") will be deleted from the library. It will be in Recently Deleted.")
+            Text(store.isTrashed(item)
+                 ? "This \(item.isVideo ? "video" : "photo") will be permanently deleted from Immich. This can't be undone."
+                 : "This \(item.isVideo ? "video" : "photo") will be deleted from the library. It will be in Recently Deleted.")
         }
         .alert("New Album", isPresented: present($albumFor), presenting: albumFor) { item in
             TextField("Name", text: $albumName)
@@ -479,8 +492,10 @@ struct LibraryView: View {
             .confirmationDialog("", isPresented: $deleting, titleVisibility: .hidden) {
                 Button("Delete \(many.count) Item\(many.count == 1 ? "" : "s")", role: .destructive) { deleteChosen() }
             } message: {
-                Text("\(many.count == 1 ? "This item" : "These items") will be deleted from the library. "
-                     + "\(many.count == 1 ? "It" : "They") will be in Recently Deleted.")
+                Text(many.contains(where: store.isTrashed)
+                     ? "\(many.count == 1 ? "This item" : "These items") will be permanently deleted from Immich. This can't be undone."
+                     : "\(many.count == 1 ? "This item" : "These items") will be deleted from the library. "
+                        + "\(many.count == 1 ? "It" : "They") will be in Recently Deleted.")
             }
         }
         .padding(.horizontal)
@@ -561,6 +576,7 @@ struct LibraryView: View {
             }
             // Its picture is in the viewer while that is open.
             .modifier(HiddenWhileLifted(lifted: lifted, id: item.id))
+            .modifier(Nudge(store: store, id: item.id))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.byID[item.id] = $0 }
             .onDisappear { frames.byID[item.id] = nil }
     }
@@ -591,9 +607,15 @@ struct LibraryView: View {
             Button("Copy", systemImage: "doc.on.doc") { act { try await store.copy(item) } }
             Button("Duplicate", systemImage: "plus.square.on.square") { act { try await store.duplicate(item) } }
                 .disabled(!item.isOnDevice)
-            Button("Hide", systemImage: "eye.slash") {
-                // iOS shows its own confirmation for iPhone photos.
-                if item.isOnDevice { act { try await store.hide(item) } } else { hiding = item }
+            if store.isTrashed(item) {
+                Button("Recover", systemImage: "arrow.uturn.backward") { act { try await store.recover([item]) } }
+            } else if store.isArchived(item) {
+                Button("Unhide", systemImage: "eye") { act { try await store.unhide([item]) } }
+            } else {
+                Button("Hide", systemImage: "eye.slash") {
+                    // iOS shows its own confirmation for iPhone photos.
+                    if item.isOnDevice { act { try await store.hide(item) } } else { hiding = item }
+                }
             }
         }
         Section {

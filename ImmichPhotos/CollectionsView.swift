@@ -64,7 +64,8 @@ struct CollectionsView: View {
                 switch place {
                 case .allAlbums: AlbumGrid(store: store, client: client, data: $data, sharedOnly: false) { path.append($0) }
                 case .sharedAlbums: AlbumGrid(store: store, client: client, data: $data, sharedOnly: true) { path.append($0) }
-                case .allPeople: PeopleGrid(client: client, people: data.people)
+                case .allPeople: PeoplePage(store: store, client: client, data: $data) { path.append($0) }
+                case .map: MapPage(store: store, client: client) { path.append($0) }
                 case .allDays: DayGrid(store: store, client: client)
                 case .group(let album) where album.kind == .album:
                     AlbumPage(store: store, client: client, album: album) { Task { await reload() } }
@@ -247,6 +248,7 @@ struct CollectionsView: View {
         case .days: .allDays
         case .people: data.people.isEmpty ? nil : .allPeople
         case .featured: .featured
+        case .map: .map
         case .shared: .sharedAlbums
         default: nil
         }
@@ -259,7 +261,7 @@ struct CollectionsView: View {
                 if let place = place(of: section) { path.append(place) }
             } label: {
                 HStack(spacing: 5) {
-                    Text(section.rawValue).font(.title2.bold())
+                    Text(section.rawValue).font(.title2.bold()).foregroundStyle(Color.primary)
                     if place(of: section) != nil {
                         Image(systemName: "chevron.forward").font(.body.bold()).foregroundStyle(.secondary)
                             .opacity(closed ? 0 : 1)
@@ -267,7 +269,8 @@ struct CollectionsView: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(closed || place(of: section) == nil)
+            // Not "disabled", which would grey the title out.
+            .allowsHitTesting(!closed && place(of: section) != nil)
             Spacer()
             if section == .pinned && !closed {
                 Button("Edit") { editingPins = true }
@@ -300,6 +303,7 @@ struct CollectionsView: View {
         case .pinned: pinnedRow(items)
         case .memories: memoryRow(items)
         case .trips: tripRow(items)
+        case .map: mapCard(items)
         case .featured: featuredRow(items)
         case .media: mediaRows(items)
         case .utilities: utilityRows
@@ -398,14 +402,15 @@ struct CollectionsView: View {
         } else {
             row {
                 ForEach(data.people.prefix(20)) { person in
-                    NavigationLink(value: CollectionPlace.group(
-                        SearchCollection(kind: .person, name: person.name.isEmpty ? "Unnamed" : person.name, key: person.id))) {
-                        CollectionTile(title: person.name, side: tile) { Face(person: person.id, client: client) }
+                    NavigationLink(value: CollectionPlace.group(person.collection)) {
+                        PersonCard(person: person, client: client, width: tile)
                     }
                     .buttonStyle(.plain)
+                    .modifier(PersonMenu(store: store, person: person,
+                                         open: { path.append(.group(person.collection)) }, changed: reload))
                 }
             }
-            .frame(height: tile)
+            .frame(height: tile * PersonCard.shape)
         }
     }
 
@@ -413,6 +418,7 @@ struct CollectionsView: View {
         // Albums that have since been deleted drop out.
         let keys = pinned.filter { key in
             PinnedItem(rawValue: key) != nil || data.albums.contains { Pins.key(album: $0.collection) == key }
+                || data.people.contains { $0.pinKey == key }
         }
         if keys.isEmpty {
             empty("pin", "Nothing Pinned", "Tap Edit, or hold an album or a row, to keep it here.")
@@ -425,6 +431,11 @@ struct CollectionsView: View {
                         } else if let album = data.albums.first(where: { Pins.key(album: $0.collection) == key }) {
                             NavigationLink(value: CollectionPlace.group(album.collection)) {
                                 AlbumTile(card: album, item: cover(album, in: items), client: client, side: tile)
+                            }
+                            .buttonStyle(.plain)
+                        } else if let person = data.people.first(where: { $0.pinKey == key }) {
+                            NavigationLink(value: CollectionPlace.group(person.collection)) {
+                                CollectionTile(title: person.name, side: tile) { Face(person: person.id, client: client) }
                             }
                             .buttonStyle(.plain)
                         }
@@ -449,6 +460,9 @@ struct CollectionsView: View {
         } else if let album = data.albums.first(where: { Pins.key(album: $0.collection) == key }) {
             AlbumTile(card: album, item: cover(album, in: items), client: client, side: 280)
                 .background { TapOpens { path.append(.group(album.collection)) } }
+        } else if let person = data.people.first(where: { $0.pinKey == key }) {
+            PersonCard(person: person, client: client, width: 220)
+                .background { TapOpens { path.append(.group(person.collection)) } }
         }
     }
 
@@ -499,6 +513,14 @@ struct CollectionsView: View {
                 Spacer()
                 if pinned.contains(key) { Image(systemName: "checkmark") }
             }
+        }
+    }
+
+    @ViewBuilder private func mapCard(_ items: [LibraryItem]) -> some View {
+        if let region = PhotoSpot.home(of: items) {
+            MapCard(items: items, client: client, region: region) { path.append(.map) }
+        } else {
+            empty("map", "No Places Yet", "Photos that know where they were taken appear on a map here.")
         }
     }
 

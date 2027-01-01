@@ -103,3 +103,65 @@ struct HiddenWhileLifted: ViewModifier {
         content.opacity(lifted.id == id ? 0 : 1)
     }
 }
+
+/// Holds a picture of what is on screen while something else is set up underneath, then fades to it.
+@MainActor
+enum Dissolve {
+    private static var picture: UIView?
+
+    static func over(_ change: () -> Void) {
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        guard let window, let snapshot = window.snapshotView(afterScreenUpdates: false) else { return change() }
+        picture?.removeFromSuperview()
+        picture = snapshot
+        window.addSubview(snapshot)
+        change()
+        // In case nothing says it is ready.
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if picture === snapshot { finish() }
+        }
+    }
+
+    /// What lies underneath is ready to be seen.
+    static func finish() {
+        guard let old = picture else { return }
+        picture = nil
+        UIView.animate(withDuration: 0.3) { old.alpha = 0 } completion: { _ in old.removeFromSuperview() }
+    }
+}
+
+/// A little grow, wiggle and settle, to point a photo out.
+struct Nudge: ViewModifier {
+    let store: LibraryStore
+    let id: String
+    @State private var runs = 0
+
+    private struct Pose {
+        var scale = 1.0
+        var angle = 0.0
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .keyframeAnimator(initialValue: Pose(), trigger: runs) { view, pose in
+                view.scaleEffect(pose.scale).rotationEffect(.degrees(pose.angle))
+            } keyframes: { _ in
+                KeyframeTrack(\.scale) {
+                    SpringKeyframe(1.22, duration: 0.25)
+                    LinearKeyframe(1.22, duration: 0.4)
+                    SpringKeyframe(1, duration: 0.35)
+                }
+                KeyframeTrack(\.angle) {
+                    LinearKeyframe(0, duration: 0.2)
+                    CubicKeyframe(-5, duration: 0.1)
+                    CubicKeyframe(5, duration: 0.12)
+                    CubicKeyframe(-3.5, duration: 0.12)
+                    CubicKeyframe(2, duration: 0.11)
+                    CubicKeyframe(0, duration: 0.1)
+                }
+            }
+            .zIndex(store.nudged == id ? 1 : 0)
+            .onChange(of: store.nudged == id) { _, on in if on { runs += 1 } }
+    }
+}

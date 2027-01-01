@@ -6,6 +6,10 @@ enum CollectionPlace: Hashable {
     case day(Date), savedToday, favorites, recentlySaved, videos, screenshots, screenRecordings
     case recentlyViewed, recentlyEdited, featured, hidden, deleted
     case group(SearchCollection)
+    case personGroup(PeopleGroup)
+    case map
+    /// The photos of one pin on the map.
+    case spot(ids: [String])
     case trip(city: String)
     case allAlbums, sharedAlbums, allDays, allPeople
 
@@ -24,6 +28,9 @@ enum CollectionPlace: Hashable {
         case .hidden: "Hidden"
         case .deleted: "Recently Deleted"
         case .group(let collection): collection.name
+        case .personGroup(let group): group.name
+        case .map: "Map"
+        case .spot(let ids): "\(ids.count.formatted()) Photo\(ids.count == 1 ? "" : "s")"
         case .trip(let city): city
         case .allAlbums: "Albums"
         case .sharedAlbums: "Shared Albums"
@@ -36,7 +43,7 @@ enum CollectionPlace: Hashable {
 /// The sections of the page, in the order they come before anyone reorders them.
 enum CollectionSection: String, CaseIterable, Identifiable {
     case albums = "Albums", days = "Recent Days", people = "People & Pets", pinned = "Pinned"
-    case memories = "Memories", trips = "Trips", featured = "Featured Photos", media = "Media Types"
+    case memories = "Memories", trips = "Trips", map = "Map", featured = "Featured Photos", media = "Media Types"
     case utilities = "Utilities", shared = "Shared Albums"
 
     var id: String { rawValue }
@@ -130,8 +137,12 @@ struct CollectionsData {
         }
         albums = cards
         do {
-            // Named people first.
-            people = try await client.people().sorted { !$0.name.isEmpty && $1.name.isEmpty }
+            // Favorites first, then those with a name.
+            let found = try await client.people()
+            let rank = { (person: ImmichPerson) in person.isFavorite == true ? 0 : person.name.isEmpty ? 2 : 1 }
+            people = found.enumerated()
+                .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+                .map(\.element)
             peopleProblem = false
         } catch {
             peopleProblem = true

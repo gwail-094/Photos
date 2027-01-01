@@ -22,6 +22,8 @@ struct LibraryItem: Identifiable {
     var twin: String? = nil
     /// Only set for server photos; looking it up for every iPhone photo is slow.
     var fileName: String? = nil
+    var latitude: Double? = nil
+    var longitude: Double? = nil
     /// The city Immich knows for it. iPhone photos without an Immich copy are looked up when viewed.
     var city: String? = nil
 
@@ -98,6 +100,14 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     var serverAlbums: [Album] = []
     private var deviceAssets: [PHAsset] = []
     private var serverAssets: [ImmichAsset] = []
+    // What Immich keeps out of the timeline, loaded when Hidden or Recently Deleted is opened.
+    private var archivedAssets: [ImmichAsset] = []
+    private var trashedAssets: [ImmichAsset] = []
+    private(set) var archived: [LibraryItem] = []
+    private(set) var trashed: [LibraryItem] = []
+
+    func isArchived(_ item: LibraryItem) -> Bool { !item.isOnDevice && archived.contains { $0.id == item.id } }
+    func isTrashed(_ item: LibraryItem) -> Bool { !item.isOnDevice && trashed.contains { $0.id == item.id } }
 
     init(client: ImmichClient) {
         self.client = client
@@ -158,35 +168,33 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         }
     }
 
+    /// A photo on both the iPhone and Immich is marked in both.
     func toggleFavorite(_ item: LibraryItem) async throws {
-        switch item.source {
-        case .device(let asset):
+        let favorite = !item.isFavorite
+        if case .device(let asset) = item.source, asset.isFavorite != favorite {
             try await PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest(for: asset).isFavorite = !item.isFavorite
+                PHAssetChangeRequest(for: asset).isFavorite = favorite
             }
             await loadDevice()
-        case .server(let id):
-            try await client.setFavorite(id: id, !item.isFavorite)
-            if let index = serverAssets.firstIndex(where: { $0.id == id }) {
-                serverAssets[index].isFavorite = !item.isFavorite
-                await merge()
-            }
+        }
+        if let id = item.immichID {
+            try await client.setFavorite(id: id, favorite)
+            await update(id) { $0.isFavorite = favorite }
         }
     }
 
+    /// Changes our copy of an Immich photo, wherever it is listed.
+    private func update(_ id: String, _ change: (inout ImmichAsset) -> Void) async {
+        if let index = serverAssets.firstIndex(where: { $0.id == id }) { change(&serverAssets[index]) }
+        if let index = archivedAssets.firstIndex(where: { $0.id == id }) { change(&archivedAssets[index]) }
+        if let index = trashedAssets.firstIndex(where: { $0.id == id }) { change(&trashedAssets[index]) }
+        await merge()
+    }
+
     /// iPhone photos go to Recently Deleted (iOS asks first), Immich ones to its trash.
+    /// One already in the trash is deleted for good.
     func delete(_ item: LibraryItem) async throws {
-        switch item.source {
-        case .device(let asset):
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest.deleteAssets([asset] as NSArray)
-            }
-            await loadDevice()
-        case .server(let id):
-            try await client.trash(id: id)
-            serverAssets.removeAll { $0.id == id }
-            await merge()
-        }
+        try await delete([item])
     }
 
     /// Several at once: iOS asks once for the iPhone's, Immich's go to its trash.
@@ -198,9 +206,45 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             }
             await loadDevice()
         }
-        for case .server(let id) in many.map(\.source) {
-            try await client.trash(id: id)
-            serverAssets.removeAll { $0.id == id }
+        for item in many {
+            guard case .server(let id) = item.source else { continue }
+            if isTrashed(item) {
+                try await client.deleteForGood(id: id)
+                trashedAssets.removeAll { $0.id == id }
+            } else {
+                try await client.trash(id: id)
+                serverAssets.removeAll { $0.id == id }
+                archivedAssets.removeAll { $0.id == id }
+            }
+        }
+        await merge()
+    }
+
+    /// Takes photos back out of Immich's trash.
+    func recover(_ many: [LibraryItem]) async throws {
+        let ids = many.compactMap(\.immichID)
+        try await client.restore(ids: ids)
+        trashedAssets.removeAll { ids.contains($0.id) }
+        await merge()
+        await loadServer()
+    }
+
+    /// Back from Immich's archive to the timeline.
+    func unhide(_ many: [LibraryItem]) async throws {
+        for id in many.compactMap(\.immichID) {
+            try await client.unarchive(id: id)
+            archivedAssets.removeAll { $0.id == id }
+        }
+        await merge()
+        await loadServer()
+    }
+
+    func loadPutAway(trashed: Bool) async throws {
+        let assets = try await client.putAway(trashed: trashed)
+        if trashed {
+            trashedAssets = assets.filter(\.isTrashed)
+        } else {
+            archivedAssets = assets.filter { !$0.isTrashed }
         }
         await merge()
     }
@@ -211,19 +255,20 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
 
     func forgetServerAsset(_ id: String) async {
         serverAssets.removeAll { $0.id == id }
+        archivedAssets.removeAll { $0.id == id }
         await merge()
     }
 
     /// Immich applies a new date a moment after accepting it, so reloading at once
     /// would bring the old one back. Change our copy instead.
     func setServerDate(_ date: Date, for id: String) async {
-        guard let index = serverAssets.firstIndex(where: { $0.id == id }) else { return }
-        serverAssets[index].fileCreatedAt = date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
-        await merge()
+        await update(id) { $0.fileCreatedAt = date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)) }
     }
 
     /// A photo the Library tab has been asked to scroll to.
     var reveal: String?
+    /// The photo that has just been scrolled to, which gives a little wiggle.
+    var nudged: String?
 
     /// Photos kept out of Featured Photos.
     private(set) var notFeatured = Set(UserDefaults.standard.stringArray(forKey: "notFeatured") ?? [])
@@ -261,15 +306,17 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
 
     /// The new shape of an Immich photo after editing it.
     func setServerShape(width: Int, height: Int, edited: Bool, for id: String) async {
-        guard let index = serverAssets.firstIndex(where: { $0.id == id }) else { return }
-        serverAssets[index].width = width
-        serverAssets[index].height = height
-        serverAssets[index].isEdited = edited
-        await merge()
+        await update(id) { (asset: inout ImmichAsset) in
+            asset.width = width
+            asset.height = height
+            asset.isEdited = edited
+        }
     }
 
     private func merge() async {
         items = await Self.merged(device: deviceAssets, server: serverAssets)
+        archived = await Self.merged(device: [], server: archivedAssets)
+        trashed = await Self.merged(device: [], server: trashedAssets)
     }
 
     private func refresh() {
@@ -410,6 +457,10 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
 
         let cities = Dictionary(server.compactMap { asset in asset.exifInfo?.city.map { (asset.id, $0) } },
                                 uniquingKeysWith: { first, _ in first })
+        let exif = Dictionary(server.compactMap { asset in asset.exifInfo.map { (asset.id, $0) } },
+                              uniquingKeysWith: { first, _ in first })
+        // Favorited in either place counts.
+        let liked = Set(server.filter { $0.isFavorite == true }.map(\.id))
         var duplicates = Set<Int>()
         var result: [LibraryItem] = []
         for asset in device {
@@ -423,13 +474,16 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                 duplicates.insert(match.index)
                 twin = server[match.index].id
             }
+            let place = asset.location?.coordinate
             result.append(LibraryItem(
                 id: asset.localIdentifier, date: date, added: asset.addedDate ?? date, source: .device(asset),
                 isVideo: asset.mediaType == .video, seconds: Int(asset.duration),
-                isFavorite: asset.isFavorite, isEdited: asset.hasAdjustments,
+                isFavorite: asset.isFavorite || twin.map(liked.contains) == true, isEdited: asset.hasAdjustments,
                 isScreenshot: asset.mediaSubtypes.contains(.photoScreenshot),
                 isScreenRecording: asset.mediaSubtypes.contains(.videoScreenRecording),
                 aspect: CGFloat(max(asset.pixelWidth, 1)) / CGFloat(max(asset.pixelHeight, 1)), twin: twin,
+                latitude: place?.latitude ?? twin.flatMap { exif[$0]?.latitude },
+                longitude: place?.longitude ?? twin.flatMap { exif[$0]?.longitude },
                 city: twin == nil ? nil : cities[twin!]))
         }
         for (index, asset) in server.enumerated() where !duplicates.contains(index) {
@@ -445,7 +499,8 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                 isScreenshot: name.contains("screenshot") || (name.hasSuffix(".png") && !camera),
                 isScreenRecording: asset.type == "VIDEO" && (name.hasPrefix("screenrecording") || name.hasPrefix("screen recording") || name.hasPrefix("rpreplay")),
                 aspect: CGFloat(max(asset.width ?? 1, 1)) / CGFloat(max(asset.height ?? 1, 1)),
-                fileName: asset.originalFileName, city: asset.exifInfo?.city))
+                fileName: asset.originalFileName,
+                latitude: asset.exifInfo?.latitude, longitude: asset.exifInfo?.longitude, city: asset.exifInfo?.city))
         }
         return result.sorted { $0.date < $1.date }
     }
@@ -465,11 +520,6 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         let have = Set(own.compactMap(\.immichID))
         let extra = await Self.merged(device: [], server: assets.filter { !have.contains($0.id) })
         return (Set(own.map(\.id)), extra)
-    }
-
-    /// Photos Immich holds outside the timeline, shaped like the rest.
-    func putAway(trashed: Bool) async throws -> [LibraryItem] {
-        await Self.merged(device: [], server: try await client.putAway(trashed: trashed))
     }
 
     private nonisolated static func stem(_ name: String) -> String {

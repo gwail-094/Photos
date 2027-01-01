@@ -68,6 +68,7 @@ struct ImmichAlbum: Decodable, Identifiable {
 struct ImmichPerson: Decodable, Identifiable {
     let id: String
     let name: String
+    var isFavorite: Bool? = nil
 }
 
 struct ImmichError: LocalizedError {
@@ -281,6 +282,23 @@ struct ImmichClient {
         try await send("DELETE", "assets", ["ids": [id], "force": false])
     }
 
+    /// Deletes a photo that is already in the trash. There is no way back.
+    func deleteForGood(id: String) async throws {
+        try await send("DELETE", "assets", ["ids": [id], "force": true])
+    }
+
+    func restore(ids: [String]) async throws {
+        try await send("POST", "trash/restore/assets", ["ids": ids])
+    }
+
+    func unarchive(id: String) async throws {
+        try await send("PUT", "assets/\(id)", ["visibility": "timeline"])
+    }
+
+    func update(person: String, _ changes: [String: Any]) async throws {
+        try await send("PUT", "people/\(person)", changes)
+    }
+
     private func send(_ method: String, _ path: String, _ body: [String: Any]) async throws {
         var call = request(path)
         call.httpMethod = method
@@ -383,6 +401,7 @@ final class Session {
         Keychain.delete()
         // What was searched for belongs to the account being left.
         UserDefaults.standard.removeObject(forKey: "searches")
+        UserDefaults.standard.removeObject(forKey: "peopleGroups")
         client = nil
     }
 }

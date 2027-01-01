@@ -43,8 +43,6 @@ struct PhotoViewer: View {
     let client: ImmichClient
     /// What to page through, when it isn't the library.
     let source: (() -> [LibraryItem])?
-    /// For photos that are put away: they can be watched but not changed.
-    var readOnly = false
     private var list: [LibraryItem] { source?() ?? store.shown }
     /// Tells the grid which photo is open, scrolling to it if needed.
     let onShowing: (String) -> Void
@@ -93,12 +91,11 @@ struct PhotoViewer: View {
     @State private var index = 0
 
     init(store: LibraryStore, client: ImmichClient, start: String, source: (() -> [LibraryItem])? = nil,
-         readOnly: Bool = false, playing: Bool = false,
+         playing: Bool = false,
          onShowing: @escaping (String) -> Void, onClose: @escaping () -> Void,
          cellFrame: @escaping (String) -> CGRect? = { _ in nil }, onLanded: @escaping () -> Void = {}) {
         self.cellFrame = cellFrame
         self.onLanded = onLanded
-        self.readOnly = readOnly
         _slideshow = State(initialValue: playing)
         _chromeHidden = State(initialValue: playing)
         self.store = store
@@ -169,10 +166,8 @@ struct PhotoViewer: View {
                             // A zoomed photo keeps the buttons but not the strip.
                             .modifier(Away(when: (showInfo && !infoClosing) || zoomed))
                             .opacity(playback.scrubbing ? 0 : 1)
-                        if !readOnly {
-                            bottomBar
-                                .opacity(playback.scrubbing ? 0 : 1)
-                        }
+                        bottomBar
+                            .opacity(playback.scrubbing ? 0 : 1)
                     }
                     .modifier(PulledFade(pull: pull, height: screen.height, progress: progress))
                 }
@@ -186,7 +181,7 @@ struct PhotoViewer: View {
             .allowsHitTesting(!closing)
             .presentationBackground(.clear)
             .overlay(alignment: .bottomTrailing) {
-                if !chromeHidden && !typing && !readOnly { trash.opacity(playback.scrubbing ? 0 : 1).modifier(PulledFade(pull: pull, height: screen.height, progress: progress)) }
+                if !chromeHidden && !typing { trash.opacity(playback.scrubbing ? 0 : 1).modifier(PulledFade(pull: pull, height: screen.height, progress: progress)) }
             }
             .overlay {
                 if let editing {
@@ -203,7 +198,7 @@ struct PhotoViewer: View {
                 try? await Task.sleep(for: .milliseconds(200))
                 guard !Task.isCancelled else { return }
                 onShowing(current)
-                if !readOnly { store.viewed(current) }
+                store.viewed(current)
             }
             .onChange(of: editing?.id) { _, editing in
                 if editing != nil { playback.pause() }
@@ -375,6 +370,19 @@ struct PhotoViewer: View {
         }
     }
 
+    /// Fades over to the library, which scrolls to this photo and points it out.
+    private func showInLibrary() {
+        guard !closing else { return }
+        closing = true
+        playback.pause()
+        let id = current
+        Dissolve.over {
+            onLanded()
+            onClose()
+            Task { store.reveal = id }
+        }
+    }
+
     private func openInfo() {
         motion.progress = 0
         infoClosing = false
@@ -383,7 +391,7 @@ struct PhotoViewer: View {
 
     /// Pull the photo up for its details.
     private var pullUp: VerticalPull {
-        VerticalPull(isEnabled: !readOnly && (raising || (!zoomed && !showInfo))) {
+        VerticalPull(isEnabled: raising || (!zoomed && !showInfo)) {
             raising = true
             openInfo()
         } moved: { move in
@@ -484,9 +492,12 @@ struct PhotoViewer: View {
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive())
-                .allowsHitTesting(!readOnly)
             }
             Spacer()
+            // Looking at a set of photos, this finds the open one in the library.
+            if source != nil && store.item(current) != nil {
+                circle("photo.on.rectangle", "Show in Library") { showInLibrary() }
+            }
             Menu {
                 if let item { moreMenu(item) }
             } label: {
@@ -496,8 +507,6 @@ struct PhotoViewer: View {
             .buttonBorderShape(.circle)
             .tint(.primary)
             .accessibilityLabel("More")
-            .opacity(readOnly ? 0 : 1)
-            .disabled(readOnly)
         }
         .padding(.horizontal)
     }
@@ -507,9 +516,15 @@ struct PhotoViewer: View {
             Button("Copy", systemImage: "doc.on.doc") { perform { try await store.copy($0) } }
             Button("Duplicate", systemImage: "plus.square.on.square") { perform { try await store.duplicate($0) } }
                 .disabled(!item.isOnDevice)
-            Button("Hide", systemImage: "eye.slash") {
-                // iOS shows its own confirmation for iPhone photos.
-                if item.isOnDevice { perform { try await store.hide($0) } } else { confirmHide = true }
+            if store.isTrashed(item) {
+                Button("Recover", systemImage: "arrow.uturn.backward") { perform { try await store.recover([$0]) } }
+            } else if store.isArchived(item) {
+                Button("Unhide", systemImage: "eye") { perform { try await store.unhide([$0]) } }
+            } else {
+                Button("Hide", systemImage: "eye.slash") {
+                    // iOS shows its own confirmation for iPhone photos.
+                    if item.isOnDevice { perform { try await store.hide($0) } } else { confirmHide = true }
+                }
             }
         }
         Section {
@@ -607,7 +622,9 @@ struct PhotoViewer: View {
             GlassEffectContainer {
                 if confirmTrash {
                     VStack(alignment: .leading, spacing: 18) {
-                        Text("This \(item?.isVideo == true ? "video" : "photo") will be deleted from the library. It will be in Recently Deleted.")
+                        Text(item.map(store.isTrashed) == true
+                             ? "This \(item?.isVideo == true ? "video" : "photo") will be permanently deleted from Immich. This can't be undone."
+                             : "This \(item?.isVideo == true ? "video" : "photo") will be deleted from the library. It will be in Recently Deleted.")
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 10)
                         Button {

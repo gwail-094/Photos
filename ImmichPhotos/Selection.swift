@@ -141,10 +141,18 @@ struct SelectionMenu: View {
                     act { [items] in for item in items { try await store.duplicate(item) } }
                 }
                 .disabled(!items.contains(where: \.isOnDevice))
-                Button("Hide", systemImage: "eye.slash") {
-                    chosen = items
-                    // iOS shows its own confirmation when only iPhone photos are chosen.
-                    if items.allSatisfy(\.isOnDevice) { hide() } else { hiding = true }
+                if !items.isEmpty && items.allSatisfy(store.isTrashed) {
+                    Button("Recover", systemImage: "arrow.uturn.backward") {
+                        act { [items] in try await store.recover(items) }
+                    }
+                } else if !items.isEmpty && items.allSatisfy(store.isArchived) {
+                    Button("Unhide", systemImage: "eye") { act { [items] in try await store.unhide(items) } }
+                } else {
+                    Button("Hide", systemImage: "eye.slash") {
+                        chosen = items
+                        // iOS shows its own confirmation when only iPhone photos are chosen.
+                        if items.allSatisfy(\.isOnDevice) { hide() } else { hiding = true }
+                    }
                 }
             }
             Section {

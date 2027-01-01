@@ -123,15 +123,8 @@ struct CollectionPage: View {
     @Environment(\.dismiss) private var dismiss
     @State private var filters = ResultFilters()
     @State private var members: Set<String>?
-    @State private var putAway: [LibraryItem]?
+    @State private var putAwayLoaded = false
     @State private var problem: String?
-    @State private var opened: Opened?
-    /// Where each thumbnail of the put-away grid is, for the viewer to fly from and back to.
-    @State private var frames = Frames()
-    @State private var lifted: String?
-
-    private struct Opened: Identifiable { let id: String }
-    private final class Frames { var byID: [String: CGRect] = [:] }
 
     static func items(for place: CollectionPlace, in all: [LibraryItem], store: LibraryStore) -> [LibraryItem] {
         let calendar = Calendar.current
@@ -152,16 +145,27 @@ struct CollectionPage: View {
                     && !left.contains($0.id) && $0.immichID.map(left.contains) != true
             }
         case .trip(let city): return all.filter { $0.city == city }
+        case .spot(let ids):
+            let wanted = Set(ids)
+            return all.filter { wanted.contains($0.id) }
         default: return []
         }
     }
 
     private var isPutAway: Bool { place == .hidden || place == .deleted }
 
+    /// Whether Immich has to be asked which photos belong here.
+    private var isSearched: Bool {
+        switch place {
+        case .group, .personGroup: true
+        default: false
+        }
+    }
+
     private func shown() -> [LibraryItem] {
         let list: [LibraryItem] = if isPutAway {
-            putAway ?? []
-        } else if case .group = place {
+            place == .deleted ? store.trashed : store.archived
+        } else if isSearched {
             store.items.filter { members?.contains($0.id) == true }
         } else {
             Self.items(for: place, in: store.items, store: store)
@@ -170,8 +174,8 @@ struct CollectionPage: View {
     }
 
     private var loading: Bool {
-        if isPutAway { return putAway == nil && problem == nil }
-        if case .group = place { return members == nil }
+        if isPutAway { return !putAwayLoaded && problem == nil }
+        if isSearched { return members == nil }
         return false
     }
 
@@ -185,21 +189,6 @@ struct CollectionPage: View {
             } else if shown().isEmpty {
                 ContentUnavailableView(place.title, systemImage: "photo.on.rectangle",
                                        description: Text(emptyText))
-            } else if isPutAway {
-                // Only to look at: the library's actions don't apply to photos that are put away.
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
-                        ForEach(shown()) { item in
-                            Button { instantly { opened = Opened(id: item.id) } } label: {
-                                Thumbnail(item: item, client: client, pixels: 400)
-                            }
-                            .buttonStyle(.plain)
-                            .opacity(lifted == item.id ? 0 : 1)
-                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.byID[item.id] = $0 }
-                            .onDisappear { frames.byID[item.id] = nil }
-                        }
-                    }
-                }
             } else {
                 LibraryView(store: store, client: client, results: GridResults(
                     key: "\(place.title)-\(filters)", items: shown, columns: filters.columns,
@@ -214,30 +203,22 @@ struct CollectionPage: View {
         }
         .safeAreaBar(edge: .top) {
             // The grid brings its own title; the other states need one.
-            if loading || problem != nil || isPutAway || shown().isEmpty {
+            if loading || problem != nil || shown().isEmpty {
                 PageTitle(title: place.title, back: { dismiss() })
             }
         }
         .toolbarVisibility(.hidden, for: .navigationBar)
         .background(SwipeBack())
-        .fullScreenCover(item: $opened) { first in
-            PhotoViewer(store: store, client: client, start: first.id, source: shown, readOnly: true) { id in
-                lifted = id
-            } onClose: {
-                instantly { opened = nil }
-            } cellFrame: {
-                frames.byID[$0]
-            } onLanded: {
-                lifted = nil
-            }
-        }
         .task {
             if case .group(let collection) = place {
                 members = await SearchModel.members(of: collection, store: store)
             }
+            if case .personGroup(let group) = place { members = await group.photos(in: store) }
             if isPutAway {
-                do { putAway = try await store.putAway(trashed: place == .deleted) }
-                catch { problem = error.localizedDescription }
+                do {
+                    try await store.loadPutAway(trashed: place == .deleted)
+                    putAwayLoaded = true
+                } catch { problem = error.localizedDescription }
             }
         }
     }
@@ -315,23 +296,6 @@ struct AlbumGrid: View {
                     await fresh.load(store: store)
                     data = fresh
                 })
-            }
-        }
-    }
-}
-
-struct PeopleGrid: View {
-    let client: ImmichClient
-    let people: [ImmichPerson]
-
-    var body: some View {
-        CardGrid(title: "People") { side in
-            ForEach(people) { person in
-                NavigationLink(value: CollectionPlace.group(
-                    SearchCollection(kind: .person, name: person.name.isEmpty ? "Unnamed" : person.name, key: person.id))) {
-                    CollectionTile(title: person.name, side: side) { Face(person: person.id, client: client) }
-                }
-                .buttonStyle(.plain)
             }
         }
     }
