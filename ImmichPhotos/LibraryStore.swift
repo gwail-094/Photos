@@ -183,6 +183,30 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         }
     }
 
+    /// Takes several out of the favorites, asking iOS and Immich once each.
+    func unfavorite(_ items: [LibraryItem]) async throws {
+        let assets = items.compactMap { item -> PHAsset? in
+            if case .device(let asset) = item.source, asset.isFavorite { asset } else { nil }
+        }
+        if !assets.isEmpty {
+            try await PHPhotoLibrary.shared().performChanges {
+                for asset in assets { PHAssetChangeRequest(for: asset).isFavorite = false }
+            }
+            await loadDevice()
+        }
+        let ids = items.compactMap(\.immichID)
+        guard !ids.isEmpty else { return }
+        try await client.setFavorite(ids: ids, false)
+        let changed = Set(ids)
+        for index in serverAssets.indices where changed.contains(serverAssets[index].id) {
+            serverAssets[index].isFavorite = false
+        }
+        for index in archivedAssets.indices where changed.contains(archivedAssets[index].id) {
+            archivedAssets[index].isFavorite = false
+        }
+        await merge()
+    }
+
     /// Changes our copy of an Immich photo, wherever it is listed.
     private func update(_ id: String, _ change: (inout ImmichAsset) -> Void) async {
         if let index = serverAssets.firstIndex(where: { $0.id == id }) { change(&serverAssets[index]) }

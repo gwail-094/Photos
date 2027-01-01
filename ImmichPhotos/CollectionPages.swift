@@ -100,7 +100,7 @@ struct Face: View {
                 Image(systemName: "person.fill").font(.title).foregroundStyle(.tertiary)
             }
         }
-        .task(id: person) {
+        .task(id: "\(person) \(FaceChanges.shared.count)") {
             if let data = try? await client.face(of: person) { image = UIImage(data: data) }
         }
     }
@@ -207,7 +207,8 @@ struct CollectionPage: View {
                                              selected: selected, items: shown, hasResults: true, back: { dismiss() })
                             .padding(.horizontal)
                             .padding(.bottom, 6))
-                    }))
+                    },
+                    unfavorites: place == .favorites))
             }
         }
         .safeAreaBar(edge: .top) {

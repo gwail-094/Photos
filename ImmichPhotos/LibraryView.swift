@@ -12,6 +12,8 @@ struct GridResults {
     /// A large picture that scrolls away above the grid, running under the header.
     var cover: (() -> AnyView)? = nil
     var selectionBar: ((Binding<Bool>, Binding<Set<String>>) -> AnyView)? = nil
+    /// Looking at the favorites, where the selected ones can be taken out in one go.
+    var unfavorites = false
 }
 
 struct LibraryView: View {
@@ -503,7 +505,19 @@ struct LibraryView: View {
             .accessibilityLabel("Share")
             .disabled(many.isEmpty)
             Spacer()
-            ShowSelectedButton(client: client, items: many, selected: $selected)
+            if results?.unfavorites == true {
+                Button { unfavorite(many) } label: {
+                    Text(many.isEmpty ? "Select Items" : "Unfavorite (\(many.count))")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .frame(height: 30)
+                        .padding(.horizontal, 6)
+                }
+                .buttonStyle(.glass)
+                .disabled(many.isEmpty)
+            } else {
+                ShowSelectedButton(client: client, items: many, selected: $selected)
+            }
             Spacer()
             Button {
                 // iOS asks for the iPhone's photos itself.
@@ -525,6 +539,19 @@ struct LibraryView: View {
             }
         }
         .padding(.horizontal)
+    }
+
+    private func unfavorite(_ items: [LibraryItem]) {
+        Task {
+            do {
+                try await store.unfavorite(items)
+                selecting = false
+                selected = []
+            } catch {
+                // Tapping "Don't Allow" on the system sheet isn't a failure.
+                if (error as NSError).code != 3072 { exporter.message = error.localizedDescription }
+            }
+        }
     }
 
     private func deleteChosen() {

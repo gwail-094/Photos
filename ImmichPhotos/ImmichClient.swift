@@ -89,6 +89,7 @@ struct ImmichPerson: Decodable, Identifiable {
     let id: String
     let name: String
     var isFavorite: Bool? = nil
+    var isHidden: Bool? = nil
 }
 
 struct ImmichError: LocalizedError {
@@ -175,7 +176,10 @@ struct ImmichClient {
 
     /// A person's face.
     func face(of person: String) async throws -> Data {
-        try await data(for: request("people/\(person)/thumbnail"))
+        var call = request("people/\(person)/thumbnail")
+        // The picture can be changed, under the same address.
+        call.cachePolicy = .reloadIgnoringLocalCacheData
+        return try await data(for: call)
     }
 
     func accountName() async throws -> String {
@@ -462,6 +466,30 @@ struct ImmichClient {
 
     func remove(ids: [String], fromAlbum album: String) async throws {
         try await send("DELETE", "albums/\(album)/assets", ["ids": ids])
+    }
+
+    /// The people in a photo who aren't hidden, with their names.
+    func people(of id: String) async throws -> [ImmichPerson] {
+        struct Response: Decodable { let people: [ImmichPerson]? }
+        let all = try JSONDecoder().decode(Response.self, from: await data(for: request("assets/\(id)"))).people ?? []
+        return all.filter { $0.isHidden != true }
+    }
+
+    /// Says a person isn't in this photo, by removing their face from it.
+    func removeFace(of person: String, in id: String) async throws {
+        struct Found: Decodable {
+            struct Person: Decodable { let id: String }
+            let id: String
+            let person: Person?
+        }
+        let faces = try JSONDecoder().decode([Found].self, from: await data(for: request("faces?id=\(id)")))
+        for face in faces where face.person?.id == person {
+            try await send("DELETE", "faces/\(face.id)", ["force": false])
+        }
+    }
+
+    func setFavorite(ids: [String], _ favorite: Bool) async throws {
+        try await send("PUT", "assets", ["ids": ids, "isFavorite": favorite])
     }
 
     /// The people Immich recognised in a photo.

@@ -20,20 +20,22 @@ final class SiriSearch {
 }
 
 /// Opens iPhoto on the results. Immich does the looking, by what is in the picture.
-struct SearchPhotosIntent: ShowInAppSearchResultsIntent {
+///
+/// The words are plain text: Siri can take any spoken answer as text, but could not make
+/// one into a system search term, and kept asking again.
+struct SearchPhotosIntent: AppIntent {
     static let title: LocalizedStringResource = "Search Photos"
     static let description = IntentDescription("Finds photos in iPhoto by what is in them.")
-    static let searchScopes: [StringSearchScope] = [.general]
+    static let supportedModes: IntentModes = .foreground
 
     @Parameter(title: "Search For", requestValueDialog: "What should I search for?")
-    var criteria: StringSearchCriteria
+    var words: String
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        // Run without any words, it arrives empty rather than asking by itself.
-        let words = criteria.term.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty else { throw $criteria.needsValueError("What should I search for?") }
-        SiriSearch.shared.ask(words)
+        let asked = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !asked.isEmpty else { throw $words.needsValueError("What should I search for?") }
+        SiriSearch.shared.ask(asked)
         return .result()
     }
 }

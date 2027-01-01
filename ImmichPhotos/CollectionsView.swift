@@ -76,6 +76,8 @@ struct CollectionsView: View {
         }
         // Again once the photos are in, as the covers come from among them.
         .task(id: store.isLoading) { await reload() }
+        // A name or a face was changed from the viewer.
+        .onChange(of: FaceChanges.shared.count) { Task { await reload() } }
         .sheet(isPresented: $editingPins) { pinEditor }
         .fullScreenCover(item: $opened) { first in
             PhotoViewer(store: store, client: client, start: first.id,

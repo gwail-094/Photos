@@ -37,6 +37,19 @@ final class Flight {
 
     var isUp: Bool { photo.superview != nil }
 
+    /// The viewer's own layer for the photo, underneath its bars.
+    weak var stage: UIView?
+
+    private var window: UIWindow? {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+    }
+
+    /// Moves the photo above everything, for when the viewer closes underneath it.
+    func raise() {
+        guard isUp else { return }
+        window?.addSubview(photo)
+    }
+
     init() {
         // Filling the frame makes a square thumbnail uncrop as the frame grows.
         photo.contentMode = .scaleAspectFill
@@ -46,15 +59,14 @@ final class Flight {
 
     /// Puts the photo there at once.
     func lift(_ image: UIImage?, at frame: CGRect, radius: CGFloat) {
-        guard let window = UIApplication.shared.connectedScenes
-            .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
+        guard let host = stage ?? window else { return }
         move += 1
         photo.layer.removeAllAnimations()
         photo.image = image
         photo.alpha = 1
         photo.frame = frame
         photo.layer.cornerRadius = radius
-        window.addSubview(photo)
+        host.addSubview(photo)
     }
 
     func fly(to frame: CGRect, radius: CGFloat, then done: @escaping () -> Void) {
@@ -79,6 +91,20 @@ final class Flight {
             if this == self.move { self.photo.removeFromSuperview() }
         }
     }
+}
+
+/// Where the flying photo is drawn. It fills the screen, so screen positions hold in it.
+struct FlightStage: UIViewRepresentable {
+    let flight: Flight
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        flight.stage = view
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { flight.stage = view }
 }
 
 /// The viewer animates itself, so presenting and dismissing it has no animation of its own.

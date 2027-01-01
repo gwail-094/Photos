@@ -124,7 +124,7 @@ struct PhotoViewer: View {
             .background { measure }
             .overlay {
                 if showInfo, let item {
-                    InfoPanel(item: item, client: client, version: infoVersion, closing: infoClosing,
+                    InfoPanel(item: item, store: store, client: client, version: infoVersion, closing: infoClosing,
                               resting: restingFrame(aspect: item.aspect), motion: motion, held: raising,
                               corner: corner(for: item.aspect),
                               video: item.isVideo && playback.surface?.video.player === playback.player
@@ -145,6 +145,8 @@ struct PhotoViewer: View {
                     .id(item.id)
                 }
             }
+            // The photo flies beneath the bars, so the video's controls stay in front of it.
+            .overlay { FlightStage(flight: flight).allowsHitTesting(false) }
             .ignoresSafeArea()
             .safeAreaInset(edge: .top) {
                 if !chromeHidden {
@@ -363,10 +365,13 @@ struct PhotoViewer: View {
             // A cell just scrolled to needs a moment to report where it is.
             if cellFrame(current) == nil { try? await Task.sleep(for: .milliseconds(50)) }
             let target = cellFrame(current)
-            withAnimation(Self.fading) { progress = 0 } completion: { onClose() }
+            withAnimation(Self.fading) { progress = 0 }
             let middle = CGRect(x: screen.width / 2 - 40, y: screen.height / 2 - 40, width: 80, height: 80)
             if target == nil { flight.land(fading: 0.2) }
             flight.fly(to: target ?? middle, radius: 0) {
+                // It has to outlive the viewer, which is about to go.
+                flight.raise()
+                onClose()
                 onLanded()
                 // The thumbnail is back underneath before this one goes.
                 flight.land(fading: 0.05)

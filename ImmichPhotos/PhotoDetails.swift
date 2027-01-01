@@ -151,6 +151,7 @@ struct PhotoInfo {
 /// The details under the photo, as in Photos: the picture slides up and the cards scroll with it.
 struct InfoPanel: View {
     let item: LibraryItem
+    let store: LibraryStore
     let client: ImmichClient
     /// Changes when the date or place was edited, to read the details again.
     let version: Int
@@ -192,11 +193,12 @@ struct InfoPanel: View {
 
     static let sliding = Animation.spring(duration: 0.38, bounce: 0)
 
-    init(item: LibraryItem, client: ImmichClient, version: Int, closing: Bool, resting: CGRect,
+    init(item: LibraryItem, store: LibraryStore, client: ImmichClient, version: Int, closing: Bool, resting: CGRect,
          motion: InfoMotion, held: Bool, corner: CGFloat, video: PlayerSurface.Surface?,
          adjustDate: @escaping () -> Void, adjustLocation: @escaping () -> Void, close: @escaping () -> Void,
          failed: @escaping (String) -> Void, typing: @escaping (Bool) -> Void, leaving: @escaping () -> Void) {
         self.item = item
+        self.store = store
         self.client = client
         self.version = version
         self.closing = closing
@@ -237,6 +239,13 @@ struct InfoPanel: View {
                         // Cut off where the cards begin.
                         .mask(alignment: .top) {
                             Rectangle().frame(height: shown + (proxy.size.height - shown) * (1 - way))
+                        }
+                        // The faces sit in the photo's corner, once it has arrived.
+                        .overlay(alignment: .bottomLeading) {
+                            FaceCircles(item: item, store: store)
+                                .padding(.leading, max(resting.minX, 0) + 12)
+                                .padding(.bottom, 10)
+                                .opacity(max(way * 3 - 2, 0))
                         }
                         .zIndex(1)
                     cards
