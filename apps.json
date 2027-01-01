@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.25",
+          "buildVersion": "51",
+          "date": "2027-01-01",
+          "localizedDescription": "A notification when a backup starts uploading, and another when it ends.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.25/ImmichPhotos.ipa",
+          "size": 8872711,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.24",
           "buildVersion": "49",
           "date": "2027-01-01",
@@ -234,11 +243,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.24",
+      "version": "0.25",
       "versionDate": "2027-01-01",
-      "versionDescription": "Select text in photos and paused videos, a new slideshow, cross-fading album covers, and a choice to save an edited video or make a new clip. Saving over an Immich video needs the asset.copy API key permission.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.24/ImmichPhotos.ipa",
-      "size": 8863867
+      "versionDescription": "A notification when a backup starts uploading, and another when it ends.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.25/ImmichPhotos.ipa",
+      "size": 8872711
     }
   ],
   "news": []
