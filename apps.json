@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.27",
+          "buildVersion": "56",
+          "date": "2027-01-01",
+          "localizedDescription": "Library uses the system tab bar, with Years, Months and All in the filter menu. Opening info is smoother, and there are fixes for battery use, memory and leftover files.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.27/ImmichPhotos.ipa",
+          "size": 8852372,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.26",
           "buildVersion": "53",
           "date": "2027-01-01",
@@ -252,11 +261,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.26",
+      "version": "0.27",
       "versionDate": "2027-01-01",
-      "versionDescription": "Videos no longer freeze after closing the info section, and you can pinch to zoom into them.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.26/ImmichPhotos.ipa",
-      "size": 8870043
+      "versionDescription": "Library uses the system tab bar, with Years, Months and All in the filter menu. Opening info is smoother, and there are fixes for battery use, memory and leftover files.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.27/ImmichPhotos.ipa",
+      "size": 8852372
     }
   ],
   "news": []
