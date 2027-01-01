@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.18",
+          "buildVersion": "37",
+          "date": "2027-01-01",
+          "localizedDescription": "The app is now called iPhoto. Tapping your picture in Collections opens your account and settings. The full-screen map shows its pin, Years, Months and All stay while you scroll, and held cards no longer clip or show white corners.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.18/ImmichPhotos.ipa",
+          "size": 8615228,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.17",
           "buildVersion": "34",
           "date": "2027-01-01",
@@ -171,11 +180,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.17",
+      "version": "0.18",
       "versionDate": "2027-01-01",
-      "versionDescription": "The library uses the system tab bar, and pressing Library again goes to the newest photos. Select All turns into Deselect All, groups show their people's photos, the info map has a pin, carousels snap to cards, and held cards lift properly. Server options are gone from the filter menu.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.17/ImmichPhotos.ipa",
-      "size": 8577807
+      "versionDescription": "The app is now called iPhoto. Tapping your picture in Collections opens your account and settings. The full-screen map shows its pin, Years, Months and All stay while you scroll, and held cards no longer clip or show white corners.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.18/ImmichPhotos.ipa",
+      "size": 8615228
     }
   ],
   "news": []
