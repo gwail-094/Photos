@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.9",
+          "buildVersion": "18",
+          "date": "2027-01-01",
+          "localizedDescription": "Search your library, with recent searches. Photos and videos open with a zoom transition. Pinching the grid zooms live. Tapping the top of the screen now scrolls all the way up.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.9/ImmichPhotos.ipa",
+          "size": 8018473,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.8",
           "buildVersion": "16",
           "date": "2027-01-01",
@@ -90,11 +99,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.8",
+      "version": "0.9",
       "versionDate": "2027-01-01",
-      "versionDescription": "New video player with a glass control bar and scrubbing. Video editor with trim, mute, adjust, filters and crop. Videos that are only in Immich save as a new copy.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.8/ImmichPhotos.ipa",
-      "size": 7899111
+      "versionDescription": "Search your library, with recent searches. Photos and videos open with a zoom transition. Pinching the grid zooms live. Tapping the top of the screen now scrolls all the way up.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.9/ImmichPhotos.ipa",
+      "size": 8018473
     }
   ],
   "news": []
