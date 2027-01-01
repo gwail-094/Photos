@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.13",
+          "buildVersion": "26",
+          "date": "2027-01-01",
+          "localizedDescription": "Scrolling the library folds the tabs into a toolbar with Years, Months and All, with animated cards for each. Holding at the top or bottom while drag-selecting now scrolls steadily, and Select no longer shows two toolbars at once.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.13/ImmichPhotos.ipa",
+          "size": 8451754,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.12",
           "buildVersion": "24",
           "date": "2027-01-01",
@@ -126,11 +135,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.12",
+      "version": "0.13",
       "versionDate": "2027-01-01",
-      "versionDescription": "Select mode in the Library with share, delete and a download popup. Albums show everything in them, with a large cover. Photos in Recently Deleted and Hidden can be viewed. The thumbnail strip scrolls more lightly with haptic ticks, info slides up cleanly and zooming hides only the strip.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.12/ImmichPhotos.ipa",
-      "size": 8393182
+      "versionDescription": "Scrolling the library folds the tabs into a toolbar with Years, Months and All, with animated cards for each. Holding at the top or bottom while drag-selecting now scrolls steadily, and Select no longer shows two toolbars at once.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.13/ImmichPhotos.ipa",
+      "size": 8451754
     }
   ],
   "news": []
