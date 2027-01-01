@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.11",
+          "buildVersion": "22",
+          "date": "2027-01-01",
+          "localizedDescription": "Albums come from Immich and have their own menus. Swipe back from collection pages, sections fold with an animation, videos keep playing in the info view and in long-press previews, and the map has a satellite view.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.11/ImmichPhotos.ipa",
+          "size": 8245241,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.10",
           "buildVersion": "20",
           "date": "2027-01-01",
@@ -108,11 +117,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.10",
+      "version": "0.11",
       "versionDate": "2027-01-01",
-      "versionDescription": "New Collections page: albums, recent days, people, pinned, memories, trips, featured photos, media types, utilities and shared albums, with card sizes, collapsing and reordering. Pinching the grid no longer drifts sideways.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.10/ImmichPhotos.ipa",
-      "size": 8153623
+      "versionDescription": "Albums come from Immich and have their own menus. Swipe back from collection pages, sections fold with an animation, videos keep playing in the info view and in long-press previews, and the map has a satellite view.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.11/ImmichPhotos.ipa",
+      "size": 8245241
     }
   ],
   "news": []
