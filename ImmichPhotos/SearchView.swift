@@ -50,6 +50,8 @@ struct SearchView: View {
             .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
             .navigationDestination(for: Place.self) { PlaceView(store: store, client: client, place: $0) }
         }
+        // A new question from Siri starts from the results, not a page opened earlier.
+        .onChange(of: SiriSearch.shared.count) { path = [] }
         .task(id: text) { await model.search(text, store: store) }
         .onChange(of: model.answered) { _, answered in
             guard !answered.isEmpty, !model.matches.isEmpty || !model.collections.isEmpty else { return }

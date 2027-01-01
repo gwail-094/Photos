@@ -7,6 +7,8 @@ struct RootView: View {
     @State private var tab = Screen.library
     @State private var bar = LibraryBarState()
     @Environment(\.scenePhase) private var phase
+    /// The library has loaded, so a search from Siri can be answered in full.
+    @State private var ready = false
     private enum Screen { case library, collections, search }
     /// Counts presses of the keyboard's search key.
     @State private var submitted = 0
@@ -40,8 +42,11 @@ struct RootView: View {
         .onChange(of: store.reveal) { _, id in if id != nil { tab = .library } }
         .task {
             await store.load()
+            ready = true
             backUp()
         }
+        .onChange(of: SiriSearch.shared.count) { showAsked() }
+        .onChange(of: ready) { showAsked() }
         // Also picks up what was changed in the Settings app meanwhile.
         .onChange(of: phase) {
             if phase == .active { backUp() }
@@ -53,6 +58,13 @@ struct RootView: View {
         .onChange(of: Backup.shared.running) { _, running in
             if !running && Backup.shared.uploads > 0 { Task { await store.loadServer() } }
         }
+    }
+
+    private func showAsked() {
+        guard ready, let words = SiriSearch.shared.take() else { return }
+        tab = .search
+        search = words
+        submitted += 1
     }
 
     private func backUp() {

@@ -266,6 +266,8 @@ struct PhotoViewer: View {
                     withAnimation(.easeInOut(duration: 0.6)) { pagerID = ids[(at + 1) % ids.count] }
                 }
             }
+            // Gets out of the way of a search from Siri, unless that would lose an edit.
+            .onChange(of: SiriSearch.shared.count) { if editing == nil { close() } }
             .sharing(exporter)
             .sharedLink($linking, client: client)
             .alert("Something went wrong", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
