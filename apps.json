@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.21",
+          "buildVersion": "43",
+          "date": "2027-01-01",
+          "localizedDescription": "Say \"Search iPhoto\" to Siri, or run it from Shortcuts, to search your library by what's in the picture.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.21/ImmichPhotos.ipa",
+          "size": 8744707,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.20",
           "buildVersion": "41",
           "date": "2027-01-01",
@@ -198,11 +207,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.20",
+      "version": "0.21",
       "versionDate": "2027-01-01",
-      "versionDescription": "Back up this iPhone's photos and videos to Immich (off until you switch it on), with cellular and album options, also in the Settings app. The folding Years, Months and All toolbar is back, and Show in Library draws the photo above its neighbours.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.20/ImmichPhotos.ipa",
-      "size": 8730836
+      "versionDescription": "Say \"Search iPhoto\" to Siri, or run it from Shortcuts, to search your library by what's in the picture.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.21/ImmichPhotos.ipa",
+      "size": 8744707
     }
   ],
   "news": []
