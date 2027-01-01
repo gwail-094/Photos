@@ -54,6 +54,7 @@ final class Backup {
     func start(_ client: ImmichClient, known: [String: String] = [:], background: Bool = false) {
         guard isEnabled else { return stop() }
         done.merge(known) { old, _ in old }
+        if !background { BackupNotice.shared.ask() }
         guard task == nil else { return }
         task = Task {
             running = true
@@ -79,6 +80,7 @@ final class Backup {
 
     func finished() async {
         await task?.value
+        await BackupNotice.shared.finished()
     }
 
     private func wanted() -> [PHAsset] {
@@ -109,6 +111,15 @@ final class Backup {
         let pending = wanted().filter { done[$0.localIdentifier] == nil }
         remaining = pending.count
         var failures = 0
+        var handled = 0
+        var sent = 0
+        var announced = false
+        // Said only once something really has to be uploaded.
+        let announce = {
+            guard !announced else { return }
+            announced = true
+            BackupNotice.shared.show("Backing up \(Self.items(pending.count - handled))…")
+        }
         for asset in pending {
             guard !Task.isCancelled, isEnabled else { break }
             let video = asset.mediaType == .video
@@ -116,8 +127,11 @@ final class Backup {
             // In the background, mobile data is only for those who allowed unlimited updates.
             if background && !defaults.bool(forKey: Key.unlimited) { cellular = false }
             do {
-                done[asset.localIdentifier] = try await send(asset, client, cellular: cellular)
+                let before = uploads
+                done[asset.localIdentifier] = try await send(asset, client, cellular: cellular, uploading: announce)
                 defaults.set(done, forKey: Key.done)
+                handled += 1
+                sent += uploads - before
                 remaining -= 1
                 failures = 0
             } catch let error as URLError where !cellular && error.networkUnavailableReason != nil {
@@ -133,10 +147,33 @@ final class Backup {
         if !Task.isCancelled, defaults.bool(forKey: Key.syncAlbums) {
             do { try await organize(client) } catch { problem = error.localizedDescription }
         }
+        guard announced else { return }
+        let left = pending.count - handled
+        if !isEnabled {
+            BackupNotice.shared.clear()
+        } else if Task.isCancelled {
+            // In the background iOS ran out of time. Otherwise it's only a restart, after a setting changed.
+            if background {
+                BackupNotice.shared.show("Backup paused. \(Self.items(left)) still to go.")
+            } else {
+                BackupNotice.shared.clear()
+            }
+        } else if let problem {
+            BackupNotice.shared.show("Backup stopped. \(problem)")
+        } else if waitingForWifi {
+            BackupNotice.shared.show("Waiting for Wi-Fi to back up \(Self.items(left)).")
+        } else {
+            BackupNotice.shared.show("\(Self.items(sent)) backed up.")
+        }
+    }
+
+    private static func items(_ count: Int) -> String {
+        count == 1 ? "1 item" : "\(count) items"
     }
 
     /// Uploads one photo, unless Immich already has that very file. Returns its Immich id.
-    private func send(_ asset: PHAsset, _ client: ImmichClient, cellular: Bool) async throws -> String {
+    private func send(_ asset: PHAsset, _ client: ImmichClient, cellular: Bool,
+                      uploading: () -> Void) async throws -> String {
         let resources = PHAssetResource.assetResources(for: asset)
         guard let main = resources.first(where: { $0.type == (asset.mediaType == .video ? .video : .photo) })
                 ?? resources.first else { throw ImmichError(errorDescription: "A photo has no file to upload.") }
@@ -144,6 +181,8 @@ final class Backup {
         defer { try? FileManager.default.removeItem(at: file) }
         let checksum = try await Self.checksum(file)
         if let there = try await client.existing(checksum: checksum, cellular: cellular) { return there }
+
+        uploading()
 
         // A Live Photo's moving half goes first, so the still can point to it.
         var motion: String?

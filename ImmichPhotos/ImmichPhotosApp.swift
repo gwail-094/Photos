@@ -6,6 +6,7 @@ struct ImmichPhotosApp: App {
 
     init() {
         Backup.registerBackgroundTask()
+        BackupNotice.shared.register()
     }
 
     var body: some Scene {
