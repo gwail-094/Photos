@@ -122,22 +122,11 @@ struct MediaPage: View {
         .onDisappear { if let player { playback.detach(player) } }
     }
 
-    /// Placed like a photo, with the thumbnail underneath until the first frame is there.
+    /// Placed and zoomed like a photo, with the thumbnail underneath until the first frame is there.
     private var video: some View {
-        let screen = PhotoLayout.screenSize
-        let frame = PhotoLayout.frame(aspect: item.aspect, screen: screen, chrome: chrome)
-        return ZStack {
-            if let poster = Sharp.picture(item.id) {
-                Color.clear.overlay { Image(uiImage: poster).resizable().scaledToFill() }
-            }
-            if let surface { MovableSurface(surface: surface, holds: !lent) }
-            if let still, resting != nil { PausedFrame(image: still, onTap: onTap) }
-        }
-        .frame(width: frame.width, height: frame.height)
-        .clipShape(.rect(cornerRadius: PhotoLayout.corner(of: frame, screen: screen, chrome: chrome)))
-        .position(x: frame.midX, y: frame.midY)
-        .contentShape(.rect)
-        .onTapGesture(perform: onTap)
+        ZoomableVideo(poster: Sharp.picture(item.id), still: resting == nil ? nil : still, aspect: item.aspect,
+                      surface: lent ? nil : surface, chrome: chrome,
+                      onTap: onTap, onZoom: onZoom) { zoomed = $0; onZoomed($0) }
         .task(id: resting) {
             still = nil
             guard let time = resting, let asset = player?.currentItem?.asset else { return }
@@ -205,6 +194,42 @@ struct MediaPage: View {
     }
 }
 
+/// A video that zooms like a photo. A paused one shows its frame, where text can be picked up.
+struct ZoomableVideo: UIViewRepresentable {
+    let poster: UIImage?
+    /// The frame the video is paused on.
+    let still: UIImage?
+    let aspect: CGFloat
+    /// Nil while the info panel has the video.
+    let surface: PlayerSurface.Surface?
+    let chrome: Bool
+    let onTap: () -> Void
+    let onZoom: () -> Void
+    let onZoomed: (Bool) -> Void
+
+    func makeUIView(context: Context) -> ZoomableImage.ZoomView {
+        let view = ZoomableImage.ZoomView()
+        view.imageView.contentMode = .scaleAspectFill
+        return view
+    }
+
+    func updateUIView(_ view: ZoomableImage.ZoomView, context: Context) {
+        view.onTap = onTap
+        view.onZoom = onZoom
+        view.onZoomed = onZoomed
+        view.aspect = aspect
+        if view.chrome != chrome {
+            view.chrome = chrome
+            UIView.animate(withDuration: 0.25, delay: 0, options: .allowUserInteraction) { view.placeImage() }
+        }
+        view.imageView.image = still ?? poster
+        view.video.surface = surface
+        view.video.isHidden = still != nil
+        view.text.interaction.setSupplementaryInterfaceHidden(!chrome, animated: true)
+        view.text.analyze(still)
+    }
+}
+
 /// Pinch and double-tap zoom, using UIScrollView so paging still works when zoomed out.
 struct ZoomableImage: UIViewRepresentable {
     let image: UIImage
@@ -245,6 +270,16 @@ struct ZoomableImage: UIViewRepresentable {
     final class ZoomView: UIScrollView, UIScrollViewDelegate {
         let imageView = UIImageView()
         let text = LiveText()
+        /// A video plays on top of its picture.
+        private(set) lazy var video: MovableSurface.Host = {
+            let host = MovableSurface.Host(frame: imageView.bounds)
+            host.isUserInteractionEnabled = false
+            host.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            imageView.addSubview(host)
+            return host
+        }()
+        /// A video's own shape; its stand-in picture may be cut differently.
+        var aspect: CGFloat?
         /// What zooms. The picture moves inside it when the bars come and go.
         private let canvas = UIView()
         var chrome = true
@@ -290,8 +325,11 @@ struct ZoomableImage: UIViewRepresentable {
         }
 
         func placeImage() {
-            guard let size = imageView.image?.size, size.height > 0, laidOut != .zero else { return }
-            imageView.frame = PhotoLayout.frame(aspect: size.width / size.height, screen: laidOut, chrome: chrome)
+            let size = imageView.image?.size ?? .zero
+            let shape = aspect ?? (size.height > 0 ? size.width / size.height : 0)
+            guard shape > 0, laidOut != .zero else { return }
+            imageView.frame = PhotoLayout.frame(aspect: shape, screen: laidOut, chrome: chrome)
+            imageView.layoutIfNeeded()
             roundCorners()
         }
 

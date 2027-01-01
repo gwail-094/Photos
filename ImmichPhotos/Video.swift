@@ -178,9 +178,11 @@ struct MovableSurface: UIViewRepresentable {
     let holds: Bool
 
     final class Host: UIView {
-        var surface: PlayerSurface.Surface? { didSet { adopt() } }
+        // Takes the video only when it is newly this view's turn. The info panel is drawn again
+        // while it goes away, and would otherwise take the video with it.
+        var surface: PlayerSurface.Surface? { didSet { if surface !== oldValue { adopt() } } }
 
-        func adopt() {
+        private func adopt() {
             guard let surface else { return }
             if surface.superview !== self { addSubview(surface) }
             surface.frame = bounds
