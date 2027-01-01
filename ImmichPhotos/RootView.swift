@@ -4,6 +4,8 @@ struct RootView: View {
     let client: ImmichClient
     @State private var store: LibraryStore
     @State private var search = ""
+    /// Counts presses of the keyboard's search key.
+    @State private var submitted = 0
 
     init(client: ImmichClient) {
         self.client = client
@@ -25,15 +27,14 @@ struct RootView: View {
                         .navigationTitle("Collections")
                 }
             }
-            Tab("Search", systemImage: "magnifyingglass", role: .prominent) {
-                NavigationStack {
-                    ContentUnavailableView("Search", systemImage: "magnifyingglass",
-                                           description: Text("Search is coming later."))
-                        .navigationTitle("Search")
-                }
-                .searchable(text: $search)
+            Tab("Search", systemImage: "magnifyingglass", role: .search) {
+                SearchView(store: store, client: client, text: $search, submitted: submitted)
+                    .searchable(text: $search, prompt: "Search your library")
+                    .onSubmit(of: .search) { submitted += 1 }
             }
         }
+        // Choosing Search goes straight to typing, as in Photos.
+        .tabViewSearchActivation(.searchTabSelection)
         .task { await store.load() }
     }
 }

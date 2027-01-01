@@ -1,18 +1,29 @@
 import SwiftUI
 
+/// A set of photos shown in the library's grid in place of the library, such as search results.
+struct GridResults {
+    /// Changes whenever the grid should start over.
+    let key: String
+    let items: () -> [LibraryItem]
+    let columns: Int
+    let setColumns: (Int) -> Void
+    /// Given whether photos are being selected, and which.
+    let header: (Binding<Bool>, Binding<Set<String>>) -> AnyView
+}
+
 struct LibraryView: View {
     let store: LibraryStore
     let client: ImmichClient
+    var results: GridResults?
 
     @Environment(Session.self) private var session
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage("gridColumns") private var columnCount = 3
+    @AppStorage("gridColumns") private var libraryColumns = 3
     @AppStorage("aspectGrid") private var aspectGrid = false
     @State private var selecting = false
     @State private var selected = Set<String>()
     @State private var topDate: Date?
-    @State private var opened: Opened?
     // Set by the long-press menu.
     @State private var shared: SharedFile?
     @State private var hiding: LibraryItem?
@@ -24,7 +35,10 @@ struct LibraryView: View {
     @State private var actionError: String?
     /// Where each thumbnail is on screen, for the viewer to fly from and back to.
     @State private var frames = Frames()
-    @State private var lifted: String?
+    @State private var opened: Opened?
+    /// The photo the viewer is on, which is where it zooms back to.
+    @State private var showing: String?
+    @Namespace private var zoom
 
     // Where the grid is, for the header and for drag selection.
     @State private var position = ScrollPosition()
@@ -37,8 +51,19 @@ struct LibraryView: View {
     @State private var autoScroll: Task<Void, Never>?
 
     private let steps = [1, 3, 5, 7]
+    @State private var zooming: GridZoom?
+    /// Counts the pictures fetched for a pinch, to draw them as they arrive.
+    @State private var pinchLoaded = 0
+    /// The height between the bars.
+    @State private var visibleHeight: CGFloat = 0
+
+    private var items: [LibraryItem] { results?.items() ?? store.shown }
+    private var columnCount: Int { results?.columns ?? libraryColumns }
+    @State private var deleting = false
+    @State private var sharedMany: SharedFiles?
 
     private struct Opened: Identifiable { let id: String }
+    private struct SharedFiles: Identifiable { let id = UUID(); let urls: [URL] }
     private final class Frames { var byID: [String: CGRect] = [:] }
 
     private struct Drag {
@@ -52,19 +77,21 @@ struct LibraryView: View {
     private struct Edge: Equatable {
         let offset: CGFloat
         let atEnd: Bool
+        let height: CGFloat
     }
 
     /// Blank cells up front keep the newest row full, as in Photos.
-    private var blanks: Int { (columnCount - store.shown.count % columnCount) % columnCount }
+    private var blanks: Int { results == nil ? (columnCount - items.count % columnCount) % columnCount : 0 }
 
     /// Changes whenever the grid should start over.
     private var layout: String {
+        if let results { return results.key }
         let filters = store.categories.map(\.rawValue).sorted().joined(separator: ",")
-        return "\(store.source)-\(filters)-\(store.sort)-\(columnCount)"
+        return "\(store.source)-\(filters)-\(store.sort)"
     }
 
     var body: some View {
-        let shown = store.shown
+        let shown = items
         let overPhotos = scrolled > 8 && !shown.isEmpty
         GeometryReader { proxy in
             ScrollView {
@@ -81,32 +108,54 @@ struct LibraryView: View {
                 .gesture(HoldAndDrag(isEnabled: selecting, changed: dragged, ended: endDrag))
             }
             .scrollPosition($position)
+            .scrollDisabled(zooming != nil)
             // Open at the newest photo, but keep a short list at the top.
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(results == nil ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(.top, for: .alignment)
             .onScrollPhaseChange { _, phase in
                 if phase == .interacting { touched = true }
             }
             // Immich photos arrive after the first draw; stay with the newest as they do.
-            .task(id: store.shown.count) {
-                guard !touched else { return }
+            .task(id: shown.count) {
+                guard !touched, results == nil else { return }
                 try? await Task.sleep(for: .milliseconds(50))
                 position.scrollTo(edge: .bottom)
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
             .onScrollGeometryChange(for: Edge.self) { geometry in
                 Edge(offset: geometry.contentOffset.y + geometry.contentInsets.top,
-                     atEnd: geometry.visibleRect.maxY >= geometry.contentSize.height - 40)
-            } action: { _, edge in
+                     atEnd: geometry.visibleRect.maxY >= geometry.contentSize.height - 40,
+                     height: geometry.contentSize.height)
+            } action: { old, edge in
+                // A tap on the status bar scrolls up with no scroll phase. The position still
+                // holds the last place the app scrolled to and would pull the grid back there.
+                let scrolledUp = edge.height == old.height && old.offset > 100 && edge.offset < old.offset - 20
+                if scrolledUp && !store.isLoading && zooming == nil && drag == nil && opened == nil
+                    && (position.edge != nil || position.point != nil || position.viewID != nil) {
+                    touched = true
+                    position = ScrollPosition()
+                }
                 scrolled = edge.offset
                 atEnd = edge.atEnd
             }
+            .onScrollGeometryChange(for: CGFloat.self) {
+                // The container already leaves out the bars.
+                $0.containerSize.height
+            } action: { _, height in visibleHeight = height }
             .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.5) { ids in
                 let visible = Set(ids)
-                topDate = store.shown.first { visible.contains($0.id) }?.date
+                topDate = items.first { visible.contains($0.id) }?.date
             }
-            // A new filter, order or zoom level starts at the newest photo again.
+            // A new filter or order starts at the newest photo again.
             .id(layout)
+            .gesture(Pinch(began: beginZoom, changed: pinched, ended: endZoom))
+            .overlay {
+                if let zooming {
+                    ZoomStage(columns: zooming.columns, finger: zooming.finger, anchor: zooming.anchor,
+                              unit: zooming.unit, items: shown, levels: steps.map(level), left: gridFrame.minX,
+                              fit: aspectGrid, symbol: store.syncSymbol(for:), loaded: pinchLoaded)
+                }
+            }
         }
         .onChange(of: layout) {
             touched = false
@@ -146,24 +195,20 @@ struct LibraryView: View {
             Text(actionError ?? "")
         }
         .fullScreenCover(item: $opened) { opened in
-            PhotoViewer(store: store, client: client, start: opened.id) { id in
-                frames.byID[id]
-            } onShowing: { id in
-                lifted = id
-                // One that is off screen is scrolled to, so there is somewhere to fly back to.
+            PhotoViewer(store: store, client: client, start: opened.id, source: results?.items) { id in
+                showing = id
+                // One that is off screen is scrolled to, so there is somewhere to zoom back to.
                 if frames.byID[id].map(gridFrame.intersects) != true { position.scrollTo(id: id, anchor: .center) }
             } onClose: {
-                withoutAnimation {
-                    self.opened = nil
-                }
-            } onLanded: { id in
-                // Another photo may have been opened in the meantime.
-                if lifted == id { lifted = nil }
+                position = ScrollPosition()
+                self.opened = nil
             }
-            .presentationBackground(.clear)
+            .navigationTransition(.zoom(sourceID: showing ?? opened.id, in: zoom))
         }
         .safeAreaBar(edge: .top) {
-            header(overPhotos: overPhotos)
+            Group {
+                if let results { results.header($selecting, $selected) } else { header(overPhotos: overPhotos) }
+            }
                 .environment(\.colorScheme, overPhotos ? .dark : colorScheme)
                 .background {
                     LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.3), .clear],
@@ -178,15 +223,175 @@ struct LibraryView: View {
         .toolbarColorScheme(overPhotos ? .dark : colorScheme, for: .navigationBar)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .overlay { if shown.isEmpty { emptyState } }
-        .simultaneousGesture(MagnifyGesture().onEnded { value in
-            if value.magnification > 1.2 { zoomGrid(-1) }
-            if value.magnification < 0.8 { zoomGrid(1) }
-        })
+        .safeAreaBar(edge: .bottom) {
+            if results != nil && selecting { selectionBar }
+        }
+        // The bar for the selection takes the place of the tabs and the search field.
+        .toolbarVisibility(results != nil && selecting ? .hidden : .automatic, for: .tabBar)
     }
 
-    private func zoomGrid(_ step: Int) {
-        let index = steps.firstIndex(of: columnCount) ?? 1
-        columnCount = steps[min(max(index + step, 0), steps.count - 1)]
+    // MARK: Zooming
+
+    private func level(_ columns: Int) -> GridLevel {
+        let count = items.count
+        return GridLevel(columns: columns, count: count, width: gridFrame.width,
+                         blanks: results == nil ? (columns - count % columns) % columns : 0)
+    }
+
+    private func beginZoom(at point: CGPoint) {
+        guard zooming == nil, drag == nil, gridFrame.width > 0, let index = index(at: point) else { return }
+        let now = level(columnCount)
+        let corner = now.point(of: index, unit: .zero)
+        let unit = CGPoint(x: min(max((point.x - gridFrame.minX - corner.x) / now.side, 0), 1),
+                           y: min(max((point.y - gridFrame.minY - corner.y) / now.side, 0), 1))
+        let held = now.point(of: index, unit: unit)
+        zooming = GridZoom(columns: CGFloat(columnCount),
+                           finger: CGPoint(x: gridFrame.minX + held.x, y: gridFrame.minY + held.y),
+                           from: columnCount, anchor: index, unit: unit)
+        loadPictures(around: index)
+    }
+
+    private func pinched(scale: CGFloat, to point: CGPoint) {
+        guard var zoom = zooming, !zoom.settling else { return }
+        var columns = CGFloat(zoom.from) / max(scale, 0.05)
+        // Past the last level it gives, and resists.
+        let (fewest, most) = (CGFloat(steps[0]), CGFloat(steps[steps.count - 1]))
+        if columns < fewest { columns = max(fewest - (fewest - columns) * 0.3, 0.75) }
+        if columns > most { columns = min(most + (columns - most) * 0.2, most + 1) }
+        zoom.columns = columns
+        zoom.finger = point
+        zooming = zoom
+    }
+
+    private func endZoom(scale: CGFloat, speed: CGFloat) {
+        guard let zoom = zooming, !zoom.settling else { return }
+        // Where the pinch was heading, so that a flick carries on.
+        let heading = CGFloat(zoom.from) / max(scale + speed * 0.1, 0.05)
+        var target = steps.min { abs(log(CGFloat($0) / heading)) < abs(log(CGFloat($1) / heading)) } ?? zoom.from
+        // A small but clear pinch still moves one level.
+        if target == zoom.from && abs(log(scale)) > 0.18 {
+            target = step(from: zoom.from, by: scale > 1 ? -1 : 1)
+        }
+        settle(on: target)
+    }
+
+    private func step(from columns: Int, by step: Int) -> Int {
+        let index = steps.firstIndex(of: columns) ?? 1
+        return steps[min(max(index + step, 0), steps.count - 1)]
+    }
+
+    /// Animates to a level, then hands over to the real grid at the same place.
+    private func settle(on target: Int) {
+        guard var zoom = zooming else { return }
+        zoom.settling = true
+        zooming = zoom
+        let final = level(target)
+        let held = final.point(of: zoom.anchor, unit: zoom.unit)
+        // Content can't be scrolled past either end.
+        let restingTop = gridFrame.minY + scrolled
+        let offset = min(max(restingTop - (zoom.finger.y - held.y), 0), max(final.height - visibleHeight, 0))
+        withAnimation(.snappy(duration: 0.28, extraBounce: 0)) {
+            zooming?.columns = CGFloat(target)
+            zooming?.finger = CGPoint(x: gridFrame.minX + held.x, y: restingTop - offset + held.y)
+        } completion: {
+            touched = true
+            if let results { results.setColumns(target) } else { libraryColumns = target }
+            Task {
+                // Once for the new rows to be laid out, and again in case they weren't yet.
+                for _ in 0..<2 {
+                    try? await Task.sleep(for: .milliseconds(40))
+                    position.scrollTo(y: offset)
+                }
+                try? await Task.sleep(for: .milliseconds(60))
+                // Let go of the offset, so that it doesn't fight a tap on the status bar.
+                position = ScrollPosition()
+                zooming = nil
+            }
+        }
+    }
+
+    /// The menu's Zoom In and Out, about the middle of the screen.
+    private func zoomGrid(_ direction: Int) {
+        let target = step(from: columnCount, by: direction)
+        guard target != columnCount, zooming == nil else { return }
+        beginZoom(at: CGPoint(x: gridFrame.midX, y: UIScreen.main.bounds.midY))
+        if zooming == nil {
+            if let results { results.setColumns(target) } else { libraryColumns = target }
+            return
+        }
+        Task { settle(on: target) }
+    }
+
+    /// Fetches what the smallest level would show, which the grid may not have loaded.
+    private func loadPictures(around index: Int) {
+        let reach = steps[steps.count - 1] * 14
+        let wanted = items[max(index - reach, 0)..<min(index + reach, items.count)]
+            .filter { Thumbnail.cached($0.id) == nil }
+        guard !wanted.isEmpty else { return }
+        Task {
+            await withTaskGroup(of: Void.self) { group in
+                var next = wanted.makeIterator()
+                for _ in 0..<8 {
+                    if let item = next.next() { group.addTask { _ = await Thumbnail.load(item, client: client) } }
+                }
+                while await group.next() != nil {
+                    pinchLoaded += 1
+                    if let item = next.next() { group.addTask { _ = await Thumbnail.load(item, client: client) } }
+                }
+            }
+        }
+    }
+
+    private var chosen: [LibraryItem] { items.filter { selected.contains($0.id) } }
+
+    private var selectionBar: some View {
+        HStack {
+            Button {
+                act {
+                    var files: [URL] = []
+                    for item in chosen { files.append(try await PhotoDetails.exportFile(of: item, client: client)) }
+                    sharedMany = SharedFiles(urls: files)
+                }
+            } label: {
+                Image(systemName: "square.and.arrow.up").frame(width: 30, height: 30)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .accessibilityLabel("Share")
+            Spacer()
+            Text(selected.isEmpty ? "Select Items" : "\(selected.count) Selected")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .glassEffect()
+            Spacer()
+            Button {
+                // iOS asks for the iPhone's photos itself.
+                if chosen.allSatisfy(\.isOnDevice) { deleteChosen() } else { deleting = true }
+            } label: {
+                Image(systemName: "trash").frame(width: 30, height: 30)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .accessibilityLabel("Delete")
+            .confirmationDialog("", isPresented: $deleting, titleVisibility: .hidden) {
+                Button("Delete \(selected.count) Item\(selected.count == 1 ? "" : "s")", role: .destructive) { deleteChosen() }
+            } message: {
+                Text("Photos only on Immich go to the Immich Trash.")
+            }
+        }
+        .disabled(selected.isEmpty)
+        .padding(.horizontal)
+        .sheet(item: $sharedMany) { ShareSheet(urls: $0.urls) }
+    }
+
+    private func deleteChosen() {
+        let many = chosen
+        act {
+            try await store.delete(many)
+            selecting = false
+            selected = []
+        }
     }
 
     @ViewBuilder private func cell(_ item: LibraryItem, pixels: CGFloat) -> some View {
@@ -245,11 +450,16 @@ struct LibraryView: View {
                 }
             }
             .onTapGesture {
-                guard selecting else { withoutAnimation { opened = Opened(id: item.id) }; return }
+                // Lifting the fingers after a pinch can count as a tap.
+                guard zooming == nil else { return }
+                guard selecting else {
+                    showing = item.id
+                    opened = Opened(id: item.id)
+                    return
+                }
                 if selected.remove(item.id) == nil { selected.insert(item.id) }
             }
-            // Its picture is in the viewer while this is open.
-            .opacity(lifted == item.id ? 0 : 1)
+            .matchedTransitionSource(id: item.id, in: zoom)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.byID[item.id] = $0 }
             .onDisappear { frames.byID[item.id] = nil }
     }
@@ -272,13 +482,6 @@ struct LibraryView: View {
         "icloud.dashed": "Not on Immich yet",
         "xmark.icloud.fill": "Immich couldn't be checked",
     ]
-
-    /// The viewer animates itself, so the system's cover animation is switched off.
-    private func withoutAnimation(_ change: () -> Void) {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction, change)
-    }
 
     // MARK: Long-press menu
 
@@ -349,7 +552,7 @@ struct LibraryView: View {
 
     /// The photo under a point on screen, counting from the first one.
     private func index(at point: CGPoint) -> Int? {
-        let count = store.shown.count
+        let count = items.count
         guard count > 0, gridFrame.width > 0 else { return nil }
         let side = (gridFrame.width + 2) / CGFloat(columnCount)
         let column = min(max(Int((point.x - gridFrame.minX) / side), 0), columnCount - 1)
@@ -361,7 +564,7 @@ struct LibraryView: View {
         if drag == nil {
             guard let start = index(at: point) else { return }
             drag = Drag(anchor: start, before: selected,
-                        removing: selected.contains(store.shown[start].id), finger: point)
+                        removing: selected.contains(items[start].id), finger: point)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             startAutoScroll()
         }
@@ -371,7 +574,7 @@ struct LibraryView: View {
 
     private func updateSelection() {
         guard let drag, let end = index(at: drag.finger) else { return }
-        let range = store.shown[min(drag.anchor, end)...max(drag.anchor, end)].map(\.id)
+        let range = items[min(drag.anchor, end)...max(drag.anchor, end)].map(\.id)
         selected = drag.removing ? drag.before.subtracting(range) : drag.before.union(range)
     }
 
@@ -393,6 +596,7 @@ struct LibraryView: View {
 
     private func endDrag() {
         autoScroll?.cancel()
+        if drag != nil { position = ScrollPosition() }
         drag = nil
     }
 
@@ -426,8 +630,11 @@ struct LibraryView: View {
             .foregroundStyle(overPhotos ? .white : .primary)
             Spacer()
             if store.isLoading || store.isFiltering { ProgressView().padding(.top, 12) }
-            FilterMenu(store: store, columnCount: $columnCount, aspectGrid: $aspectGrid,
-                       steps: steps, zoom: zoomGrid, signOut: session.logOut)
+            @Bindable var store = store
+            FilterMenu(categories: $store.categories, sort: $store.sort, source: $store.source,
+                       screenshots: $store.showScreenshots, columnCount: $libraryColumns, aspectGrid: $aspectGrid,
+                       steps: steps, zoom: zoomGrid,
+                       reload: { Task { await store.loadServer() } }, signOut: session.logOut)
             Button {
                 selecting.toggle()
                 selected = []
@@ -441,7 +648,7 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private var emptyState: some View {
-        if !store.isLoading && !store.isFiltering {
+        if !store.isLoading && !store.isFiltering && results == nil {
             ContentUnavailableView(
                 "No Photos",
                 systemImage: "photo.on.rectangle",

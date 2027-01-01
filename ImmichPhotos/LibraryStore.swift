@@ -188,6 +188,22 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         }
     }
 
+    /// Several at once: iOS asks once for the iPhone's, Immich's go to its trash.
+    func delete(_ many: [LibraryItem]) async throws {
+        let assets = many.compactMap { if case .device(let asset) = $0.source { asset } else { nil } }
+        if !assets.isEmpty {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.deleteAssets(assets as NSArray)
+            }
+            await loadDevice()
+        }
+        for case .server(let id) in many.map(\.source) {
+            try await client.trash(id: id)
+            serverAssets.removeAll { $0.id == id }
+        }
+        await merge()
+    }
+
     func reloadDevice() async {
         await loadDevice()
     }
@@ -210,6 +226,10 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
 
     func edited(_ item: LibraryItem) {
         revisions[item.id, default: 0] += 1
+        dismissedIDs.remove(item.id)
+        UserDefaults.standard.set(Array(dismissedIDs), forKey: "editedDismissed")
+        editedIDs = Array(([item.id] + editedIDs.filter { $0 != item.id }).prefix(60))
+        UserDefaults.standard.set(editedIDs, forKey: "edited")
         Thumbnail.reload()
     }
 
@@ -227,15 +247,21 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     }
 
     private func refresh() {
+        shown = filtered(items, source: source, categories: categories, sort: sort, screenshots: showScreenshots)
+    }
+
+    /// Narrows and orders any set of photos the way the filter menu says.
+    func filtered(_ list: [LibraryItem], source: LibrarySource, categories: Set<LibraryCategory>,
+                  sort: LibrarySort, screenshots: Bool) -> [LibraryItem] {
         // Media types widen each other (photos or videos); the other filters narrow.
         let types = categories.intersection([.photos, .videos, .screenshots])
-        var list = items.filter { item in
+        var list = list.filter { item in
             switch source {
             case .all: break
             case .device: if !item.isOnDevice { return false }
             case .serverOnly: if item.isOnDevice { return false }
             }
-            if !showScreenshots && item.isScreenshot && !categories.contains(.screenshots) { return false }
+            if !screenshots && item.isScreenshot && !categories.contains(.screenshots) { return false }
             if categories.contains(.favorites) && !item.isFavorite { return false }
             if categories.contains(.edited) && !item.isEdited { return false }
             if categories.contains(.notInAlbum) && !isOutsideAlbums(item) { return false }
@@ -246,7 +272,72 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         }
         // Oldest first, like Photos.
         if sort == .added { list.sort { $0.added < $1.added } }
-        shown = list
+        return list
+    }
+
+    // MARK: Recents
+
+    private var viewedIDs = UserDefaults.standard.stringArray(forKey: "viewed") ?? []
+    private var editedIDs = UserDefaults.standard.stringArray(forKey: "edited") ?? []
+    /// Edited photos that Clear took off the recent list.
+    private var dismissedIDs = Set(UserDefaults.standard.stringArray(forKey: "editedDismissed") ?? [])
+
+    struct RecentSearch: Codable, Hashable {
+        let query: String
+        /// The photo shown on its card.
+        var cover: String?
+    }
+
+    private(set) var recentSearches = UserDefaults.standard.data(forKey: "searches")
+        .flatMap { try? JSONDecoder().decode([RecentSearch].self, from: $0) } ?? []
+
+    func searched(_ query: String, cover: String?) {
+        let others = recentSearches.filter { $0.query.localizedCaseInsensitiveCompare(query) != .orderedSame }
+        recentSearches = Array(([RecentSearch(query: query, cover: cover)] + others).prefix(8))
+        UserDefaults.standard.set(try? JSONEncoder().encode(recentSearches), forKey: "searches")
+    }
+
+    func item(_ id: String) -> LibraryItem? { items.first { $0.id == id } }
+
+    /// Forgets the recent searches and lists. No photo is touched.
+    func clearRecents() {
+        dismissedIDs.formUnion(recentlyEdited.map(\.id))
+        (recentSearches, viewedIDs, editedIDs) = ([], [], [])
+        for key in ["searches", "viewed", "edited"] { UserDefaults.standard.removeObject(forKey: key) }
+        UserDefaults.standard.set(Array(dismissedIDs), forKey: "editedDismissed")
+    }
+
+    func viewed(_ id: String) {
+        viewedIDs = Array(([id] + viewedIDs.filter { $0 != id }).prefix(60))
+        UserDefaults.standard.set(viewedIDs, forKey: "viewed")
+    }
+
+    private func list(_ ids: [String]) -> [LibraryItem] {
+        let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return ids.compactMap { byID[$0] }
+    }
+
+    /// Newest first.
+    var recentlyViewed: [LibraryItem] { list(viewedIDs) }
+
+    /// What was edited here comes first, then whatever else carries edits.
+    var recentlyEdited: [LibraryItem] {
+        let here = list(editedIDs)
+        let known = Set(here.map(\.id))
+        return here + items.reversed().filter { $0.isEdited && !known.contains($0.id) && !dismissedIDs.contains($0.id) }.prefix(60)
+    }
+
+    func deviceMembers(ofAlbum id: String) -> Set<String> {
+        var ids = Set<String>()
+        for album in [id] {
+            PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [album], options: nil)
+                .enumerateObjects { collection, _, _ in
+                    PHAsset.fetchAssets(in: collection, options: nil).enumerateObjects { asset, _, _ in
+                        ids.insert(asset.localIdentifier)
+                    }
+                }
+        }
+        return ids
     }
 
     private func isOutsideAlbums(_ item: LibraryItem) -> Bool {
@@ -256,7 +347,7 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     }
 
     /// Collects which photos are in albums, which isn't part of the photo list itself.
-    private func prepare() async {
+    func prepare() async {
         isFiltering = true
         defer { isFiltering = false; refresh() }
         inDeviceAlbums = []

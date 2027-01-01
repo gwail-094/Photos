@@ -2,15 +2,20 @@ import SwiftUI
 
 /// The sort, filter and view options menu, laid out like the one in Photos.
 struct FilterMenu: View {
-    let store: LibraryStore
+    @Binding var categories: Set<LibraryCategory>
+    @Binding var sort: LibrarySort
+    @Binding var source: LibrarySource
+    @Binding var screenshots: Bool
     @Binding var columnCount: Int
     @Binding var aspectGrid: Bool
     let steps: [Int]
+    /// Shown while nothing is filtered.
+    var idleSymbol = "line.3.horizontal.decrease"
     let zoom: (Int) -> Void
-    let signOut: () -> Void
+    var reload: (() -> Void)?
+    var signOut: (() -> Void)?
 
     var body: some View {
-        @Bindable var store = store
         Menu {
             ControlGroup {
                 sortButton("Added", "clock", .added)
@@ -19,7 +24,7 @@ struct FilterMenu: View {
 
             Section("Filter:") {
                 Toggle("All Items", systemImage: "square.grid.3x3",
-                       isOn: Binding(get: { store.categories.isEmpty }, set: { _ in store.categories = [] }))
+                       isOn: Binding(get: { categories.isEmpty }, set: { _ in categories = [] }))
                 ForEach([LibraryCategory.favorites, .edited, .notInAlbum], id: \.self) { category($0) }
                 Menu("Media Types", systemImage: "photo.on.rectangle") {
                     ForEach([LibraryCategory.photos, .videos, .screenshots], id: \.self) { category($0) }
@@ -29,8 +34,8 @@ struct FilterMenu: View {
             if !activeSymbols.isEmpty {
                 Section {
                     Button("Remove Filter", systemImage: "minus.circle") {
-                        store.categories = []
-                        store.source = .all
+                        categories = []
+                        source = .all
                     }
                 }
             }
@@ -46,19 +51,19 @@ struct FilterMenu: View {
                         aspectGrid.toggle()
                     }
                     Section("Show:") {
-                        Toggle("Screenshots", systemImage: "camera.viewfinder", isOn: $store.showScreenshots)
+                        Toggle("Screenshots", systemImage: "camera.viewfinder", isOn: $screenshots)
                     }
                 }
                 Menu("Immich", systemImage: "server.rack") {
-                    Picker("Show", selection: $store.source) {
+                    Picker("Show", selection: $source) {
                         ForEach(LibrarySource.allCases, id: \.self) { Text($0.rawValue) }
                     }
                     Divider()
-                    Button("Reload", systemImage: "arrow.clockwise") {
-                        Task { await store.loadServer() }
+                    if let reload { Button("Reload", systemImage: "arrow.clockwise", action: reload) }
+                    if let signOut {
+                        Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive,
+                               action: signOut)
                     }
-                    Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive,
-                           action: signOut)
                 }
             }
         } label: {
@@ -82,8 +87,8 @@ struct FilterMenu: View {
 
     /// The symbols of everything that is narrowing the grid, the Immich source included.
     private var activeSymbols: [String] {
-        var symbols = store.categories.map(\.filledSymbol)
-        switch store.source {
+        var symbols = categories.map(\.filledSymbol)
+        switch source {
         case .all: break
         case .device: symbols.append("iphone")
         case .serverOnly: symbols.append("cloud.fill")
@@ -93,19 +98,19 @@ struct FilterMenu: View {
 
     /// One filter shows its own symbol; none or several show the filter symbol.
     private var activeSymbol: String {
-        activeSymbols.count == 1 ? activeSymbols[0] : "line.3.horizontal.decrease"
+        activeSymbols.count == 1 ? activeSymbols[0] : activeSymbols.isEmpty ? idleSymbol : "line.3.horizontal.decrease"
     }
 
-    private func sortButton(_ title: String, _ symbol: String, _ sort: LibrarySort) -> some View {
+    private func sortButton(_ title: String, _ symbol: String, _ order: LibrarySort) -> some View {
         Toggle(title, systemImage: symbol,
-               isOn: Binding(get: { store.sort == sort }, set: { _ in store.sort = sort }))
+               isOn: Binding(get: { sort == order }, set: { _ in sort = order }))
     }
 
     private func category(_ category: LibraryCategory) -> some View {
         Toggle(category.rawValue, systemImage: category.symbol, isOn: Binding(
-            get: { store.categories.contains(category) },
+            get: { categories.contains(category) },
             set: { on in
-                if on { store.categories.insert(category) } else { store.categories.remove(category) }
+                if on { categories.insert(category) } else { categories.remove(category) }
             }))
     }
 }

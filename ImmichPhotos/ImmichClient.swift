@@ -62,6 +62,11 @@ struct ImmichAlbum: Decodable, Identifiable {
     let albumName: String
 }
 
+struct ImmichPerson: Decodable {
+    let id: String
+    let name: String
+}
+
 struct ImmichError: LocalizedError {
     let errorDescription: String?
 }
@@ -125,6 +130,27 @@ struct ImmichClient {
         post.httpBody = try JSONSerialization.data(withJSONObject: body)
         let response = try JSONDecoder().decode(Response.self, from: await data(for: post))
         return (response.assets.items, response.assets.nextCursor)
+    }
+
+    /// The ids found by "smart" (what the picture shows) or "metadata" search.
+    func search(_ kind: String, _ body: [String: Any]) async throws -> [String] {
+        struct Response: Decodable {
+            struct Assets: Decodable {
+                struct Item: Decodable { let id: String }
+                let items: [Item]
+            }
+            let assets: Assets
+        }
+        var post = request("search/\(kind)")
+        post.httpMethod = "POST"
+        post.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        post.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return try JSONDecoder().decode(Response.self, from: await data(for: post)).assets.items.map(\.id)
+    }
+
+    func people() async throws -> [ImmichPerson] {
+        struct Response: Decodable { let people: [ImmichPerson] }
+        return try JSONDecoder().decode(Response.self, from: await data(for: request("people?size=1000"))).people
     }
 
     func exif(id: String) async throws -> ImmichExif? {
@@ -291,6 +317,8 @@ final class Session {
 
     func logOut() {
         Keychain.delete()
+        // What was searched for belongs to the account being left.
+        UserDefaults.standard.removeObject(forKey: "searches")
         client = nil
     }
 }

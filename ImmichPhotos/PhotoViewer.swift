@@ -3,27 +3,18 @@ import SwiftUI
 struct PhotoViewer: View {
     let store: LibraryStore
     let client: ImmichClient
-    /// Where an item's thumbnail sits on screen, if it is on screen.
-    let cellFrame: (String) -> CGRect?
-    /// Tells the grid which photo is out of its place, scrolling to it if needed.
+    /// What to page through, when it isn't the library.
+    let source: (() -> [LibraryItem])?
+    private var list: [LibraryItem] { source?() ?? store.shown }
+    /// Tells the grid which photo is open, scrolling to it if needed.
     let onShowing: (String) -> Void
     let onClose: () -> Void
-    /// The photo has arrived back on its thumbnail.
-    let onLanded: (String) -> Void
-
-    @State private var flight = Flight()
     @State private var motion = InfoMotion()
     @State private var playback = Playback()
     /// True while a finger is pulling the details up.
     @State private var raising = false
-    @GestureState private var touching = false
-    @State private var landed = false
     @State private var places: [String: String] = [:]
-    @State private var progress = 0.0
-    @State private var drag = CGSize.zero
-    @State private var dragging: Bool?
     @State private var zoomed = false
-    @State private var closing = false
     @State private var screen = CGSize.zero
     @State private var current: String
     @State private var pagerID: String?
@@ -49,36 +40,29 @@ struct PhotoViewer: View {
     @State private var error: String?
     @State private var index = 0
 
-    init(store: LibraryStore, client: ImmichClient, start: String, cellFrame: @escaping (String) -> CGRect?,
-         onShowing: @escaping (String) -> Void, onClose: @escaping () -> Void,
-         onLanded: @escaping (String) -> Void) {
+    init(store: LibraryStore, client: ImmichClient, start: String, source: (() -> [LibraryItem])? = nil,
+         onShowing: @escaping (String) -> Void, onClose: @escaping () -> Void) {
         self.store = store
         self.client = client
-        self.cellFrame = cellFrame
+        self.source = source
         self.onShowing = onShowing
         self.onClose = onClose
-        self.onLanded = onLanded
         _current = State(initialValue: start)
         _pagerID = State(initialValue: start)
     }
 
-    private var item: LibraryItem? { store.shown.first { $0.id == current } }
+    private var item: LibraryItem? { list.first { $0.id == current } }
 
     var body: some View {
-        let items = store.shown
+        let items = list
         pager(items)
-            .scrollDisabled(dragging == true)
-            .scaleEffect(dragScale)
-            .offset(drag)
             // While the details are up, they show the photo themselves.
-            .opacity(landed && !closing && !showInfo ? 1 : 0)
-            .animation(nil, value: landed)
+            .opacity(showInfo ? 0 : 1)
             .animation(nil, value: showInfo)
-            .simultaneousGesture(pullDown)
-            // A gesture the system takes away never ends, and would block the next one.
-            .onChange(of: touching) { _, touching in
-                if !touching { release() }
-            }
+            .gesture(pullUp)
+            .gesture(pullDown)
+            // Pulling down closes, except where that drag means something else.
+            .interactiveDismissDisabled(showInfo || zoomed || editing != nil)
             .background { measure }
             .overlay {
                 if showInfo, let item {
@@ -104,7 +88,7 @@ struct PhotoViewer: View {
             .ignoresSafeArea()
             .safeAreaInset(edge: .top) {
                 if !chromeHidden {
-                    topBar.opacity(chromeOpacity).modifier(Away(when: showInfo && !infoClosing))
+                    topBar.modifier(Away(when: showInfo && !infoClosing))
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -121,17 +105,13 @@ struct PhotoViewer: View {
                         bottomBar
                             .opacity(playback.scrubbing ? 0 : 1)
                     }
-                    .opacity(chromeOpacity)
                 }
             }
-            // Fading this, not the whole screen, leaves the grid visible behind the photo.
             .background {
-                (chromeHidden ? Color.black : Color(.systemBackground))
-                    .opacity(progress * dragFade)
-                    .ignoresSafeArea()
+                (chromeHidden ? Color.black : Color(.systemBackground)).ignoresSafeArea()
             }
             .overlay(alignment: .bottomTrailing) {
-                if !chromeHidden && !typing { trash.opacity(playback.scrubbing ? 0 : chromeOpacity) }
+                if !chromeHidden && !typing { trash.opacity(playback.scrubbing ? 0 : 1) }
             }
             .overlay {
                 if let editing {
@@ -142,21 +122,25 @@ struct PhotoViewer: View {
                 }
             }
             .onChange(of: current) { confirmTrash = false }
+            .task(id: current) {
+                onShowing(current)
+                store.viewed(current)
+            }
             .onChange(of: editing?.id) { _, editing in
                 if editing != nil { playback.pause() }
             }
             .statusBarHidden(chromeHidden || showInfo)
             // A change such as unfavoriting under "Favorites" can remove the open photo.
             .onChange(of: current, initial: true) {
-                index = store.shown.firstIndex { $0.id == current } ?? index
+                index = list.firstIndex { $0.id == current } ?? index
             }
-            .onChange(of: store.shown.map(\.id)) { _, ids in
+            .onChange(of: list.map(\.id)) { _, ids in
                 if ids.contains(current) { return }
                 if ids.isEmpty { close() } else { show(ids[min(index, ids.count - 1)]) }
             }
             // Look up iPhone places a little ahead, so the title is ready before you get there.
             .task(id: current) {
-                let list = store.shown
+                let list = self.list
                 guard let at = list.firstIndex(where: { $0.id == current }) else { return }
                 for offset in [0, 1, -1, 2, -2] where list.indices.contains(at + offset) {
                     let next = list[at + offset]
@@ -202,7 +186,7 @@ struct PhotoViewer: View {
             .task(id: slideshow) {
                 while slideshow {
                     try? await Task.sleep(for: .seconds(3))
-                    let ids = store.shown.map(\.id)
+                    let ids = list.map(\.id)
                     guard !Task.isCancelled, slideshow, let at = ids.firstIndex(of: current) else { return }
                     withAnimation(.easeInOut(duration: 0.6)) { pagerID = ids[(at + 1) % ids.count] }
                 }
@@ -216,12 +200,6 @@ struct PhotoViewer: View {
 
     // MARK: Opening and closing
 
-    private static let flying = Animation.spring(duration: 0.32, bounce: 0.08)
-
-    private var dragScale: CGFloat { max(1 - max(drag.height, 0) / 900, 0.55) }
-    private var dragFade: Double { max(1 - max(drag.height, 0) / 320, 0) }
-    private var chromeOpacity: Double { progress * (drag == .zero ? 1 : dragFade) }
-
     /// Where the photo rests when open, matching how the pager lays it out.
     private func restingFrame(aspect: CGFloat) -> CGRect {
         PhotoLayout.frame(aspect: aspect, screen: screen, chrome: !chromeHidden)
@@ -234,74 +212,16 @@ struct PhotoViewer: View {
     private var measure: some View {
         GeometryReader { proxy in
             Color.clear
-                .onAppear {
-                    screen = proxy.size
-                    open()
-                }
+                .onAppear { screen = proxy.size }
                 .onChange(of: proxy.size) { _, size in screen = size }
         }
         .ignoresSafeArea()
     }
 
-    private func aspect(of image: UIImage?) -> CGFloat {
-        if let image, image.size.height > 0 { image.size.width / image.size.height } else { item?.aspect ?? 1 }
-    }
-
-    private func open() {
-        onShowing(current)
-        let id = current
-        // Without a thumbnail to fly from, or a picture to fly, just fade in.
-        guard let from = cellFrame(id), let picture = Sharp.picture(id) else {
-            landed = true
-            withAnimation(Self.flying) { progress = 1 }
-            return
-        }
-        flight.image = picture
-        flight.lift(at: from, radius: 0)
-        let shape = aspect(of: picture)
-        flight.fly(to: restingFrame(aspect: shape), radius: corner(for: shape), duration: 0.36) {
-            guard !closing else { return }
-            landed = true
-            flight.land()
-        }
-        withAnimation(Self.flying) { progress = 1 }
-    }
-
     private func close() {
-        guard !closing else { return }
-        closing = true
         showInfo = false
         playback.pause()
-        let picture = Sharp.picture(current)
-        // Start from wherever the photo is now, including a drag or a flight still under way.
-        if !flight.isUp || landed {
-            let rest = restingFrame(aspect: aspect(of: picture))
-            let size = CGSize(width: rest.width * dragScale, height: rest.height * dragScale)
-            let center = CGPoint(x: screen.width / 2 + (rest.midX - screen.width / 2) * dragScale + drag.width,
-                                 y: screen.height / 2 + (rest.midY - screen.height / 2) * dragScale + drag.height)
-            flight.image = picture
-            flight.lift(at: CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
-                                   width: size.width, height: size.height),
-                        radius: corner(for: aspect(of: picture)) * dragScale)
-        }
-        onShowing(current)  // brings its thumbnail on screen if you swiped far
-        progress *= dragFade
-        drag = .zero
-        Task {
-            // A cell just scrolled to needs a moment to report where it is.
-            if cellFrame(current) == nil { try? await Task.sleep(for: .milliseconds(50)) }
-            let target = cellFrame(current)
-            // The grid takes taps again as soon as it can be seen, while the photo is still on its way.
-            let id = current
-            withAnimation(Self.flying) { progress = 0 } completion: { onClose() }
-            let middle = CGRect(x: screen.width / 2 - 40, y: screen.height / 2 - 40, width: 80, height: 80)
-            if target == nil { flight.land(fading: 0.25) }
-            flight.fly(to: target ?? middle, radius: 0, duration: 0.34) {
-                onLanded(id)
-                // The thumbnail is back underneath before this one goes.
-                flight.land(fading: 0.05)
-            }
-        }
+        onClose()
     }
 
     private func openInfo() {
@@ -310,50 +230,32 @@ struct PhotoViewer: View {
         showInfo = true
     }
 
-    /// Pull the photo down to close, or up for its details, as in Photos.
-    private var pullDown: some Gesture {
-        DragGesture(minimumDistance: 10, coordinateSpace: .global)
-            .updating($touching) { _, touching, _ in touching = true }
-            .onChanged { value in
-                let move = value.translation
-                if dragging == nil {
-                    let upright = abs(move.height) > abs(move.width)
-                    dragging = !zoomed && !closing && !showInfo && upright && move.height > 0
-                    if !zoomed && !closing && !showInfo && upright && move.height < 0 {
-                        raising = true
-                        openInfo()
-                    }
-                }
-                if dragging == true { drag = move }
-                if raising { motion.progress = min(max(-move.height / 320, 0), 1) }
+    /// Pull the photo up for its details. Pulling down is the zoom transition's own gesture.
+    private var pullUp: VerticalPull {
+        VerticalPull(isEnabled: raising || (!zoomed && !showInfo)) {
+            raising = true
+            openInfo()
+        } moved: { distance in
+            if raising { motion.progress = min(max(distance / 320, 0), 1) }
+        } ended: { end in
+            guard raising else { return }
+            raising = false
+            if let end, motion.progress > 0.35 || end.speed > 300 {
+                withAnimation(InfoPanel.sliding) { motion.progress = 1 }
+            } else {
+                infoClosing = true
             }
-            .onEnded { value in
-                if dragging == true && (drag.height > 110 || value.predictedEndTranslation.height > 300) {
-                    dragging = nil
-                    close()
-                } else if raising {
-                    raising = false
-                    dragging = nil
-                    if motion.progress > 0.35 || value.velocity.height < -300 {
-                        withAnimation(InfoPanel.sliding) { motion.progress = 1 }
-                    } else {
-                        infoClosing = true
-                    }
-                } else {
-                    release()
-                }
-            }
+        }
     }
 
-    /// Puts everything back after a pull that wasn't finished.
-    private func release() {
-        guard !closing else { return }
-        dragging = nil
-        if raising {
-            raising = false
-            infoClosing = true
+    /// The zoom transition's pull to close doesn't respond over the Search tab, so there
+    /// this closes on release instead.
+    private var pullDown: VerticalPull {
+        VerticalPull(up: false, isEnabled: source != nil && !zoomed && !showInfo && editing == nil) {
+        } moved: { _ in
+        } ended: { end in
+            if let end, end.distance > 120 || end.speed > 600 { close() }
         }
-        if drag != .zero { withAnimation(Self.flying) { drag = .zero } }
     }
 
     /// Photos sit this far apart on each side while swiping between them.
@@ -607,7 +509,7 @@ struct PhotoViewer: View {
     }
 
     private func delete() {
-        let items = store.shown
+        let items = list
         guard let index = items.firstIndex(where: { $0.id == current }) else { return }
         let neighbor = index + 1 < items.count ? items[index + 1].id : index > 0 ? items[index - 1].id : nil
         perform { item in
