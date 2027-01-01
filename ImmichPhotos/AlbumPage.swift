@@ -99,7 +99,8 @@ struct AlbumPage: View {
     }
 
     private var cover: some View {
-        AlbumCover(items: shown(), client: client, title: name, count: countText) { play() }
+        AlbumCover(items: shown(), client: client, title: name, count: countText,
+                   covered: slideshow != nil) { play() }
     }
 
     private func play() {
@@ -289,7 +290,12 @@ private struct AlbumCover: View {
     let client: ImmichClient
     let title: String
     let count: String
+    /// Something is shown over the page.
+    let covered: Bool
     let play: () -> Void
+
+    /// Scrolled out of sight, it stops moving on.
+    @State private var visible = true
 
     @State private var turn = 0
     /// The picture showing, over the one it is dissolving from.
@@ -343,10 +349,12 @@ private struct AlbumCover: View {
             layers = Array(next)
             withAnimation(.easeInOut(duration: 1.2)) { layers.append((item.id, image)) }
         }
-        .task {
+        .onScrollVisibilityChange(threshold: 0.1) { visible = $0 }
+        .task(id: visible && !covered) {
+            guard visible && !covered else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(4))
-                turn += 1
+                if !Task.isCancelled { turn += 1 }
             }
         }
     }

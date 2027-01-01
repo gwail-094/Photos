@@ -130,7 +130,10 @@ struct SlideshowView: View {
             if !Task.isCancelled { advance() }
         }
         .onChange(of: muted) { slides.last?.player?.isMuted = muted }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        // The screen stays on only while the show is moving.
+        .onChange(of: paused || grid, initial: true) { _, still in
+            UIApplication.shared.isIdleTimerDisabled = !still
+        }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             for slide in slides { slide.player?.pause() }

@@ -53,7 +53,7 @@ struct Thumbnail: View {
             guard let data = try? await client.thumbnail(id: id) else { break }
             image = await UIImage(data: data)?.byPreparingForDisplay()
         }
-        if let image { cache.setObject(image, forKey: item.id as NSString) }
+        if let image { cache.setObject(image, forKey: item.id as NSString, cost: cost(of: image)) }
         return image
     }
 
@@ -106,8 +106,12 @@ struct Thumbnail: View {
         // The strip's tiny pictures don't replace the sharper one a photo is animated with.
         if key as String == item.id, let old = cache.object(forKey: key),
            old.size.width * old.scale > image.size.width * image.scale { return }
-        let cost = Int(image.size.width * image.scale * image.size.height * image.scale * 4)
-        cache.setObject(image, forKey: key, cost: cost)
+        cache.setObject(image, forKey: key, cost: Self.cost(of: image))
+    }
+
+    /// Bytes a picture takes in memory, which is what the cache's limit counts.
+    private static func cost(of image: UIImage) -> Int {
+        Int(image.size.width * image.scale * image.size.height * image.scale * 4)
     }
 
     private static func images(for asset: PHAsset, size: CGSize, options: PHImageRequestOptions)

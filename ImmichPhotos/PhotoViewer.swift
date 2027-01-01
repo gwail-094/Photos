@@ -71,6 +71,8 @@ struct PhotoViewer: View {
     @State private var current: String
     @State private var pagerID: String?
     @State private var paging = PagerPosition()
+    /// The place in the list around which pages are made.
+    @State private var middle = 0
     @State private var swiping = false
     @State private var typing = false
     @State private var editing: LibraryItem?
@@ -154,7 +156,7 @@ struct PhotoViewer: View {
                 if !chromeHidden && !typing {
                     VStack(spacing: 14) {
                         if item?.isVideo == true && playback.player != nil {
-                            VideoBar(playback: playback)
+                            VideoBar(playback: playback, idle: showInfo && !infoClosing)
                                 .modifier(Away(when: showInfo && !infoClosing))
                         }
                         // Scrubbing leaves only the video and its bar.
@@ -427,10 +429,27 @@ struct PhotoViewer: View {
     /// Photos sit this far apart on each side while swiping between them.
     private static let gutter = 20.0
 
+    /// How many pages are made on each side. A lazy stack builds every page before the one on
+    /// screen, which for a recent photo would be the whole library, on every redraw.
+    private static let reach = 15
+
+    private func made(_ items: [LibraryItem]) -> Range<Int> {
+        let here = items.firstIndex { $0.id == current } ?? 0
+        let centre = abs(here - middle) < Self.reach ? middle : here
+        return max(centre - Self.reach, 0)..<min(centre + Self.reach + 1, items.count)
+    }
+
+    /// Moves the made pages along, once nothing is in motion.
+    private func recentre() {
+        guard let here = list.firstIndex(where: { $0.id == current }), abs(here - middle) > 5 else { return }
+        middle = here
+    }
+
     private func pager(_ items: [LibraryItem]) -> some View {
-        ScrollView(.horizontal) {
+        let range = made(items)
+        return ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
-                ForEach(items) { item in
+                ForEach(items[range]) { item in
                     MediaPage(item: item, client: client, isCurrent: item.id == current, playback: playback,
                               chrome: !chromeHidden, passing: scrubbingStrip,
                               lent: showInfo && item.id == current) {
@@ -451,12 +470,15 @@ struct PhotoViewer: View {
         .scrollPosition(id: $pagerID)
         .onScrollPhaseChange { _, phase in
             swiping = phase != .idle
-            if !swiping { paging.value = nil }
+            if !swiping {
+                paging.value = nil
+                recentre()
+            }
         }
         .onScrollGeometryChange(for: Double.self) {
             $0.containerSize.width > 0 ? ($0.contentOffset.x + $0.contentInsets.leading) / $0.containerSize.width : 0
         } action: { _, value in
-            if swiping { paging.value = min(max(value, 0), Double(max(items.count - 1, 0))) }
+            if swiping { paging.value = min(max(value + Double(range.lowerBound), 0), Double(max(items.count - 1, 0))) }
         }
         .onChange(of: pagerID) { _, id in
             guard let id, id != current else { return }
@@ -464,6 +486,8 @@ struct PhotoViewer: View {
             zoomed = false
         }
         .padding(.horizontal, -Self.gutter)
+        .onAppear { recentre() }
+        .onChange(of: scrubbingStrip) { if !scrubbingStrip { recentre() } }
     }
 
     private func show(_ id: String) {

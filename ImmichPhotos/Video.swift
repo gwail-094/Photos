@@ -208,6 +208,8 @@ struct MovableSurface: UIViewRepresentable {
 /// Play, position, subtitles and sound, above the thumbnail strip.
 struct VideoBar: View {
     let playback: Playback
+    /// Out of sight, so there is no need to follow the video.
+    var idle = false
     /// Where the drag began.
     @State private var from: Double?
 
@@ -248,7 +250,7 @@ struct VideoBar: View {
 
     private var track: some View {
         GeometryReader { proxy in
-            let part = playback.duration > 0 ? min(max(playback.time / playback.duration, 0), 1) : 0
+            let part = !idle && playback.duration > 0 ? min(max(playback.time / playback.duration, 0), 1) : 0
             let height: CGFloat = playback.scrubbing ? 14 : 7
             ZStack(alignment: .leading) {
                 Capsule().fill(.primary.opacity(0.25))
@@ -278,7 +280,7 @@ struct VideoBar: View {
         .frame(height: 30)
         .accessibilityElement()
         .accessibilityLabel("Position")
-        .accessibilityValue(clock(playback.time, hundredths: false))
+        .accessibilityValue(idle ? "" : clock(playback.time, hundredths: false))
         .accessibilityAdjustableAction { direction in
             let step = direction == .increment ? 5.0 : -5.0
             playback.seek(to: min(max(playback.time + step, 0), playback.duration))

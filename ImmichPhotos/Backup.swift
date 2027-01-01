@@ -1,5 +1,6 @@
 import BackgroundTasks
 import CryptoKit
+import Network
 import Photos
 import SwiftUI
 
@@ -126,6 +127,11 @@ final class Backup {
             var cellular = defaults.bool(forKey: video ? Key.cellularVideos : Key.cellularPhotos)
             // In the background, mobile data is only for those who allowed unlimited updates.
             if background && !defaults.bool(forKey: Key.unlimited) { cellular = false }
+            // Not worth reading and hashing a file that may not be sent now.
+            if !cellular, await Self.onMobileData() {
+                waitingForWifi = true
+                continue
+            }
             do {
                 let before = uploads
                 done[asset.localIdentifier] = try await send(asset, client, cellular: cellular, uploading: announce)
@@ -165,6 +171,11 @@ final class Backup {
         } else {
             BackupNotice.shared.show("\(Self.items(sent)) backed up.")
         }
+    }
+
+    private static func onMobileData() async -> Bool {
+        for await path in NWPathMonitor() { return path.usesInterfaceType(.cellular) }
+        return false
     }
 
     private static func items(_ count: Int) -> String {
