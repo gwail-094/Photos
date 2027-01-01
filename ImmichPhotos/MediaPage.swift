@@ -32,7 +32,12 @@ enum PhotoLayout {
                           width: width, height: width / aspect)
         }
         let full = fit(CGRect(origin: .zero, size: screen))
-        guard chrome else { return full }
+        guard chrome else {
+            // Zoom to Fill: only where little of the picture is lost to it.
+            let grow = max(screen.width / full.width, screen.height / full.height)
+            guard grow <= 1.2, Preference.isOn(Preference.zoomToFill) else { return full }
+            return full.insetBy(dx: full.width * (1 - grow) / 2, dy: full.height * (1 - grow) / 2)
+        }
         let free = CGRect(x: 0, y: bars.top, width: screen.width, height: screen.height - bars.top - bars.bottom)
         // A wide photo that clears the bars anyway stays centred on the screen.
         return full.minY >= free.minY && full.maxY <= free.maxY ? full : fit(free)
@@ -95,7 +100,7 @@ struct MediaPage: View {
             guard let player else { return }
             if surface == nil { surface = PlayerSurface.surface(for: player) }
             if isCurrent {
-                playback.attach(player)
+                playback.attach(player, playing: Preference.isOn(Preference.autoPlay))
                 playback.surface = surface
             } else {
                 playback.detach(player)
@@ -196,6 +201,7 @@ struct ZoomableImage: UIViewRepresentable {
             view.chrome = chrome
             UIView.animate(withDuration: 0.25, delay: 0, options: .allowUserInteraction) { view.placeImage() }
         }
+        view.imageView.preferredImageDynamicRange = Preference.isOn(Preference.fullHDR) ? .high : .standard
         guard view.imageView.image !== image else { return }
         defer { view.roundCorners() }
         // Cross-fade from the small picture to the sharper one.

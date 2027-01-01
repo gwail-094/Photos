@@ -158,6 +158,21 @@ struct ImmichClient {
         try await data(for: request("people/\(person)/thumbnail"))
     }
 
+    func accountName() async throws -> String {
+        struct User: Decodable { let name: String }
+        return try JSONDecoder().decode(User.self, from: await data(for: request("users/me"))).name
+    }
+
+    /// A page of the server's website.
+    func webPage(_ path: String) -> URL {
+        let root = baseURL.lastPathComponent == "api" ? baseURL.deletingLastPathComponent() : baseURL
+        return path.isEmpty ? root : root.appending(path: path)
+    }
+
+    func delete(keyword id: String) async throws {
+        try await send("DELETE", "tags/\(id)", [:])
+    }
+
     /// The signed-in account's picture, if it has one.
     func profilePicture() async throws -> Data {
         struct User: Decodable { let id: String }

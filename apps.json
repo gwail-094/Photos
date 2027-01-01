@@ -3,7 +3,7 @@
   "identifier": "io.github.gwail-094.photos",
   "apps": [
     {
-      "name": "ImmichPhotos",
+      "name": "iPhoto",
       "bundleIdentifier": "com.arditsejdiu.ImmichPhotos",
       "developerName": "gwail-094",
       "subtitle": "Your iPhone and Immich photos in one library",

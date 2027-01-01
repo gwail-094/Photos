@@ -5,7 +5,6 @@ struct CollectionsView: View {
     let store: LibraryStore
     let client: ImmichClient
 
-    @Environment(Session.self) private var session
     @AppStorage("collectionOrder") private var storedOrder = ""
     @AppStorage("collectionsCollapsed") private var storedCollapsed = ""
     @AppStorage("collectionPinned") private var storedPinned = Pins.standard
@@ -15,6 +14,8 @@ struct CollectionsView: View {
     @State private var data = CollectionsData()
     @State private var path: [CollectionPlace] = []
     @State private var reordering = false
+    @State private var showingAccount = false
+    @AppStorage(Preference.featured) private var featured = true
     @State private var editingPins = false
     @State private var width: CGFloat = 400
     @State private var scrolled = false
@@ -84,6 +85,12 @@ struct CollectionsView: View {
             }
         }
         .sharing(exporter)
+        .sheet(isPresented: $showingAccount) {
+            AccountSheet(store: store, avatar: data.avatar) {
+                await store.loadServer()
+                await reload()
+            }
+        }
         .confirmationDialog("This photo is only on Immich.", isPresented: present($hiding),
                             titleVisibility: .visible, presenting: hiding) { item in
             Button("Move to Immich Archive", role: .destructive) { act { try await store.hide(item) } }
@@ -164,16 +171,7 @@ struct CollectionsView: View {
                 .buttonBorderShape(.circle)
                 .accessibilityLabel("More")
 
-                Menu {
-                    Button("Reload", systemImage: "arrow.clockwise") {
-                        Task {
-                            await store.loadServer()
-                            await reload()
-                        }
-                    }
-                    Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right",
-                           role: .destructive, action: session.logOut)
-                } label: {
+                Button { showingAccount = true } label: {
                     Group {
                         if let avatar = data.avatar {
                             Image(uiImage: avatar).resizable().scaledToFill()
@@ -184,6 +182,7 @@ struct CollectionsView: View {
                     .frame(width: 44, height: 44)
                     .clipShape(.circle)
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("Account")
             }
         }
@@ -195,7 +194,7 @@ struct CollectionsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 let items = store.items
-                ForEach(order) { section in
+                ForEach(order.filter { featured || ($0 != .featured && $0 != .memories) }) { section in
                     let closed = collapsed.contains(section.rawValue)
                     VStack(alignment: .leading, spacing: 0) {
                         title(of: section)

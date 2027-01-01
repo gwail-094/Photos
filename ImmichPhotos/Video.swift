@@ -45,7 +45,13 @@ final class Playback {
             let finished = note.object as? AVPlayerItem
             MainActor.assumeIsolated {
                 guard let self, finished === self.player?.currentItem else { return }
-                self.loop()
+                // A part being trimmed goes round whatever the setting says.
+                if self.range != nil || Preference.isOn(Preference.loop) {
+                    self.loop()
+                } else {
+                    self.time = self.duration
+                    self.pause()
+                }
             }
         }
         if play { self.play() }
