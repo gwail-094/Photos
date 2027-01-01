@@ -698,6 +698,8 @@ struct CollectionsView: View {
 
     /// The locked ones ask for Face ID or the passcode first.
     private func open(_ place: CollectionPlace, locked: Bool) {
+        // The lock can be switched off in the Settings app.
+        let locked = locked && (UserDefaults.standard.object(forKey: "useFaceID") as? Bool ?? true)
         guard locked else {
             path.append(place)
             return

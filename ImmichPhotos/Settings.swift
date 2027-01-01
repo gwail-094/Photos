@@ -59,6 +59,7 @@ struct AccountSheet: View {
                     }
                 }
                 Section("App Settings") {
+                    NavigationLink("Backup") { BackupSettings(store: store) }
                     NavigationLink("Sharing") { SharingSettings(client: store.client) }
                     NavigationLink("View Options") { ViewSettings(store: store) }
                     NavigationLink("Featured") { FeaturedSettings() }

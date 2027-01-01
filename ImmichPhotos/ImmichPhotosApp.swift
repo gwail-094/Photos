@@ -4,6 +4,10 @@ import SwiftUI
 struct ImmichPhotosApp: App {
     @State private var session = Session()
 
+    init() {
+        Backup.registerBackgroundTask()
+    }
+
     var body: some Scene {
         WindowGroup {
             if let client = session.client {

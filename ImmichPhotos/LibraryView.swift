@@ -18,11 +18,15 @@ struct LibraryView: View {
     let store: LibraryStore
     let client: ImmichClient
     var results: GridResults?
-    /// Only the library itself shares the tab bar's accessory.
+    /// Only the library itself has its own bar.
     var bar: LibraryBarState? = nil
+    /// Leaves for another tab from that bar.
+    var leave: ((_ search: Bool) -> Void)? = nil
 
     private var scale: LibraryScale { bar?.scale ?? .all }
     @State private var scrolling = false
+    /// Handing over to the system's bar on the way to Search.
+    @State private var handingOver = false
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var colorScheme
@@ -183,9 +187,9 @@ struct LibraryView: View {
                 }
                 scrolled = edge.offset
                 atEnd = edge.atEnd
-                // Older photos bring up Years and Months. Pressing Library again puts them away.
-                if let bar, scrolling, abs(edge.offset - old.offset) > 1, edge.below > 60 {
-                    if edge.offset < old.offset && !bar.folded { bar.folded = true }
+                // Scrolling into older photos folds the tabs into a button, as in Photos.
+                if let bar, scrolling, !bar.folded, edge.below > 60, abs(edge.offset - old.offset) > 1 {
+                    withAnimation(Self.folding) { bar.folded = true }
                 }
             }
             .onScrollGeometryChange(for: CGFloat.self) {
@@ -282,27 +286,43 @@ struct LibraryView: View {
                            reveal: reveal)
             }
         }
-        .overlay(alignment: .bottom) {
-            ZStack {
-                if let bar, bar.folded && !selecting {
-                    ScaleBar(state: bar)
-                        .padding(.bottom, 8)
-                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                }
-            }
-            .animation(.snappy(duration: 0.25), value: bar?.folded)
-        }
         .safeAreaBar(edge: .bottom) {
-            if selecting && selectionBarShown {
-                if let bar = results?.selectionBar { bar($selecting, $selected) } else { selectionBar }
+            if selecting {
+                if selectionBarShown {
+                    if let bar = results?.selectionBar { bar($selecting, $selected) } else { selectionBar }
+                }
+            } else if let bar, let leave {
+                @Bindable var bar = bar
+                LibraryBar(collapsed: bar.folded, scale: $bar.scale, newest: { bar.bottomRequests += 1 }) {
+                    // Years and Months only exist while folded.
+                    bar.scale = .all
+                    // A scroll still coasting under Years or Months mustn't fold them straight back.
+                    scrolling = false
+                    withAnimation(Self.folding) { bar.folded = false }
+                } collections: {
+                    leave(false)
+                } search: {
+                    // Search only opens as it should with the system's bar there to open from.
+                    handingOver = true
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(60))
+                        leave(true)
+                    }
+                }
+                .opacity(handingOver ? 0 : 1)
+                // Sits as low as the system's bar does.
+                .padding(.bottom, -13)
             }
         }
-        // A selection has a bar of its own.
-        .toolbarVisibility(selecting ? .hidden : .automatic, for: .tabBar)
+        // Back from Search, which leaves the system's bar showing until now.
+        .onAppear { handingOver = false }
+        // The library draws its own bar, and a selection has one of its own.
+        .toolbarVisibility(selecting || (bar != nil && !handingOver) ? .hidden : .automatic, for: .tabBar)
         .onChange(of: selecting) {
             bar?.selecting = selecting
             guard selecting else { return selectionBarShown = false }
-            // The tab bar has to leave first.
+            // The library's own bar swaps at once. Elsewhere the system's tab bar has to leave first.
+            guard bar == nil else { return selectionBarShown = true }
             Task {
                 try? await Task.sleep(for: .milliseconds(80))
                 selectionBarShown = selecting
@@ -325,6 +345,8 @@ struct LibraryView: View {
         }
     }
 
+    private static let folding = Animation.bouncy(duration: 0.45, extraBounce: 0.04)
+
     /// Puts a photo's row at the top, or as near as the end of the grid allows. Worked out here
     /// because scrolling to an item can run past the end.
     private func reveal(_ id: String) {
@@ -346,6 +368,8 @@ struct LibraryView: View {
             }
             ForEach(shown) { item in
                 cell(item, pixels: width / CGFloat(columnCount) * displayScale)
+                    // Out here, so the wiggling photo is drawn over all its neighbours.
+                    .zIndex(store.nudged == item.id ? 1 : 0)
             }
         }
         .scrollTargetLayout()

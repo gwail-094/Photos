@@ -161,7 +161,6 @@ struct Nudge: ViewModifier {
                     CubicKeyframe(0, duration: 0.1)
                 }
             }
-            .zIndex(store.nudged == id ? 1 : 0)
             .onChange(of: store.nudged == id) { _, on in if on { runs += 1 } }
     }
 }

@@ -6,6 +6,7 @@ struct RootView: View {
     @State private var search = ""
     @State private var tab = Screen.library
     @State private var bar = LibraryBarState()
+    @Environment(\.scenePhase) private var phase
     private enum Screen { case library, collections, search }
     /// Counts presses of the keyboard's search key.
     @State private var submitted = 0
@@ -16,14 +17,12 @@ struct RootView: View {
     }
 
     var body: some View {
-        // The system reports a press on the tab already showing by setting it again.
-        TabView(selection: Binding(get: { tab }, set: { new in
-            if new == .library && tab == .library { bar.bottomRequests += 1 }
-            tab = new
-        })) {
+        TabView(selection: $tab) {
             Tab("Library", systemImage: "photo.fill.on.rectangle.fill", value: Screen.library) {
                 NavigationStack {
-                    LibraryView(store: store, client: client, bar: bar)
+                    LibraryView(store: store, client: client, bar: bar) { search in
+                        tab = search ? .search : .collections
+                    }
                         .navigationBarTitleDisplayMode(.inline)
                 }
             }
@@ -36,11 +35,29 @@ struct RootView: View {
                     .onSubmit(of: .search) { submitted += 1 }
             }
         }
-        // Scrolling back into older photos folds the tabs, as in Photos.
-        .tabBarMinimizeBehavior(tab == .library ? .onScrollUp : .never)
         // Choosing Search goes straight to typing, as in Photos.
         .tabViewSearchActivation(.searchTabSelection)
         .onChange(of: store.reveal) { _, id in if id != nil { tab = .library } }
-        .task { await store.load() }
+        .task {
+            await store.load()
+            backUp()
+        }
+        // Also picks up what was changed in the Settings app meanwhile.
+        .onChange(of: phase) {
+            if phase == .active { backUp() }
+            if phase == .background { Backup.shared.schedule() }
+        }
+        // New photos on the iPhone.
+        .onChange(of: store.items.count(where: \.isOnDevice)) { backUp() }
+        // Looks at the server again once a batch is through.
+        .onChange(of: Backup.shared.running) { _, running in
+            if !running && Backup.shared.uploads > 0 { Task { await store.loadServer() } }
+        }
+    }
+
+    private func backUp() {
+        // Not before the library has matched up what Immich already has.
+        guard !store.isLoading, !store.items.isEmpty else { return }
+        Backup.shared.start(client, known: store.matched)
     }
 }

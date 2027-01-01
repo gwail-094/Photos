@@ -370,6 +370,12 @@ final class LibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         UserDefaults.standard.set(try? JSONEncoder().encode(recentSearches), forKey: "searches")
     }
 
+    /// iPhone photos that are known to be in Immich, as iPhone id to Immich id.
+    var matched: [String: String] {
+        Dictionary(items.compactMap { item in item.isOnDevice ? item.twin.map { (item.id, $0) } : nil },
+                   uniquingKeysWith: { first, _ in first })
+    }
+
     func item(_ id: String) -> LibraryItem? { items.first { $0.id == id } }
 
     /// Forgets the recent searches and lists. No photo is touched.

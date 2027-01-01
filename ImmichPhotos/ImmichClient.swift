@@ -1,3 +1,4 @@
+import Photos
 import AVFoundation
 import Foundation
 import Security
@@ -323,6 +324,65 @@ struct ImmichClient {
         _ = try await data(for: call)
     }
 
+    /// The id of the asset with exactly this file, if Immich has it, even in its trash.
+    func existing(checksum: String, cellular: Bool) async throws -> String? {
+        struct Response: Decodable {
+            struct Result: Decodable { let assetId: String? }
+            let results: [Result]
+        }
+        var call = request("assets/bulk-upload-check")
+        call.httpMethod = "POST"
+        call.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        call.httpBody = try JSONSerialization.data(withJSONObject: ["assets": [["id": "0", "checksum": checksum]]])
+        call.allowsCellularAccess = cellular
+        call.allowsExpensiveNetworkAccess = cellular
+        return try JSONDecoder().decode(Response.self, from: await data(for: call)).results.first?.assetId
+    }
+
+    /// Uploads a file from disk, so that a long video never has to fit in memory.
+    func upload(file: URL, named name: String, asset: PHAsset, motion: String?, cellular: Bool) async throws -> String {
+        let boundary = UUID().uuidString
+        let body = URL.temporaryDirectory.appending(path: "upload-\(boundary)")
+        defer { try? FileManager.default.removeItem(at: body) }
+        try Data().write(to: body)
+        let out = try FileHandle(forWritingTo: body)
+        func write(_ text: String) throws { try out.write(contentsOf: Data(text.utf8)) }
+        func field(_ key: String, _ value: String) throws {
+            try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n")
+        }
+        let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        let created = asset.creationDate ?? .now
+        try field("fileCreatedAt", created.formatted(format))
+        try field("fileModifiedAt", (asset.modificationDate ?? created).formatted(format))
+        try field("isFavorite", asset.isFavorite ? "true" : "false")
+        if let motion { try field("livePhotoVideoId", motion) }
+        try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"assetData\"; filename=\"\(name.replacingOccurrences(of: "\"", with: ""))\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+        let source = try FileHandle(forReadingFrom: file)
+        while let chunk = try source.read(upToCount: 1 << 20), !chunk.isEmpty { try out.write(contentsOf: chunk) }
+        try source.close()
+        try write("\r\n--\(boundary)--\r\n")
+        try out.close()
+
+        var call = request("assets")
+        call.httpMethod = "POST"
+        call.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        call.allowsCellularAccess = cellular
+        call.allowsExpensiveNetworkAccess = cellular
+        let (answer, response) = try await URLSession.shared.upload(for: call, fromFile: body)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard 200..<300 ~= status else {
+            throw ImmichError(errorDescription: status == 403
+                ? "This API key is missing the asset.upload permission."
+                : "The server answered with error \(status).")
+        }
+        struct Made: Decodable { let id: String }
+        return try JSONDecoder().decode(Made.self, from: answer).id
+    }
+
+    func createAlbum(named name: String, ids: [String]) async throws {
+        try await send("POST", "albums", ["albumName": name, "assetIds": ids])
+    }
+
     func edits(of id: String) async throws -> [ImmichEdit] {
         struct Response: Decodable { let edits: [ImmichEdit] }
         return try JSONDecoder().decode(Response.self, from: await data(for: request("assets/\(id)/edits"))).edits
@@ -465,6 +525,7 @@ final class Session {
 
     func logOut() {
         Keychain.delete()
+        Backup.shared.forget()
         // What was searched for belongs to the account being left.
         UserDefaults.standard.removeObject(forKey: "searches")
         UserDefaults.standard.removeObject(forKey: "peopleGroups")
