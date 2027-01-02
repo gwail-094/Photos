@@ -67,6 +67,7 @@ struct SlideshowView: View {
     @State private var grid = false
     @State private var favorites: [String: Bool] = [:]
     @State private var exporter = Exporter()
+    @State private var music = SlideshowMusic()
 
     init(request: SlideshowRequest, store: LibraryStore, client: ImmichClient) {
         self.store = store
@@ -110,15 +111,30 @@ struct SlideshowView: View {
         .statusBarHidden(!chrome && !grid)
         .preferredColorScheme(.dark)
         .sharing(exporter)
+        .sheet(isPresented: $music.picking) { SongPicker { music.use($0) }.ignoresSafeArea() }
+        .alert("No Access to Music", isPresented: $music.refused) {
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Allow iPhoto to use your music library to add a song.")
+        }
+        .onAppear { music.restore() }
+        // The song moves and stops with the show.
+        .onChange(of: "\(moving) \(muted) \(music.song?.persistentID ?? 0)", initial: true) {
+            music.run(moving && !muted)
+            slides.last?.player?.isMuted = silent
+        }
         .task(id: index) { await show() }
         // Moves on by itself. A video says when it is over.
-        .task(id: "\(slides.last?.id ?? -1) \(paused) \(grid) \(seconds)") {
-            guard let slide = slides.last, !paused, !grid else {
+        .task(id: "\(slides.last?.id ?? -1) \(paused) \(grid) \(music.picking) \(seconds)") {
+            guard let slide = slides.last, !paused, !grid, !music.picking else {
                 slides.last?.player?.pause()
                 return
             }
             if let player = slide.player, let playing = player.currentItem {
-                player.isMuted = muted
+                player.isMuted = silent
                 player.play()
                 for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.didPlayToEndTimeNotification,
                                                                         object: playing).map({ _ in true }) {
@@ -129,7 +145,6 @@ struct SlideshowView: View {
             }
             if !Task.isCancelled { advance() }
         }
-        .onChange(of: muted) { slides.last?.player?.isMuted = muted }
         // The screen stays on only while the show is moving.
         .onChange(of: paused || grid, initial: true) { _, still in
             UIApplication.shared.isIdleTimerDisabled = !still
@@ -137,8 +152,14 @@ struct SlideshowView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             for slide in slides { slide.player?.pause() }
+            music.stop()
         }
     }
+
+    /// The show is running, not paused or set aside.
+    private var moving: Bool { !paused && !grid && !music.picking && !slides.isEmpty }
+    /// With a song on, videos play without their own sound.
+    private var silent: Bool { muted || music.song != nil }
 
     private func advance() {
         if index + 1 < items.count {
@@ -250,6 +271,14 @@ struct SlideshowView: View {
                     }
                     .pickerStyle(.menu)
                     Toggle("Repeat", systemImage: "repeat", isOn: $repeats)
+                    Section(music.song?.title ?? "Music") {
+                        Button(music.song == nil ? "Choose Song" : "Change Song", systemImage: "music.note") {
+                            music.choose()
+                        }
+                        if music.song != nil {
+                            Button("No Music", systemImage: "speaker.slash") { music.use(nil) }
+                        }
+                    }
                 } label: {
                     Text("Customize").frame(height: 30).padding(.horizontal, 4)
                 }
