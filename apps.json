@@ -12,6 +12,15 @@
       "tintColor": "#0A84FF",
       "versions": [
         {
+          "version": "0.29",
+          "buildVersion": "60",
+          "date": "2027-01-02",
+          "localizedDescription": "Backup uploads carry on while your iPhone is locked or you're in another app.",
+          "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.29/ImmichPhotos.ipa",
+          "size": 8895217,
+          "minOSVersion": "27.0"
+        },
+        {
           "version": "0.28",
           "buildVersion": "58",
           "date": "2027-01-02",
@@ -270,11 +279,11 @@
           "NSPhotoLibraryUsageDescription": "Shows the photos on this iPhone next to your Immich library."
         }
       },
-      "version": "0.28",
+      "version": "0.29",
       "versionDate": "2027-01-02",
-      "versionDescription": "Slideshows can play a song from your music library: Customize, then Choose Song.",
-      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.28/ImmichPhotos.ipa",
-      "size": 8864078
+      "versionDescription": "Backup uploads carry on while your iPhone is locked or you're in another app.",
+      "downloadURL": "https://github.com/gwail-094/Photos/releases/download/v0.29/ImmichPhotos.ipa",
+      "size": 8895217
     }
   ],
   "news": []
