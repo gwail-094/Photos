@@ -350,36 +350,46 @@ struct ImmichClient {
         return try JSONDecoder().decode(Response.self, from: await data(for: call)).results.first?.assetId
     }
 
-    /// Uploads a file from disk, so that a long video never has to fit in memory.
-    func upload(file: URL, named name: String, asset: PHAsset, motion: String?, cellular: Bool) async throws -> String {
-        let boundary = UUID().uuidString
-        let body = URL.temporaryDirectory.appending(path: "upload-\(boundary)")
+    /// Uploads a file from disk while the app waits, so that a long video never has to fit in memory.
+    func upload(file: URL, as info: UploadFile, motion: String?, cellular: Bool) async throws -> String {
+        let body = URL.temporaryDirectory.appending(path: "upload-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: body) }
+        let call = try uploadRequest(file: file, as: info, motion: motion, cellular: cellular, into: body)
+        let (answer, response) = try await URLSession.shared.upload(for: call, fromFile: body)
+        return try Self.uploaded(answer, response)
+    }
+
+    /// Writes the body of an upload to disk and returns the request that sends it.
+    func uploadRequest(file: URL, as info: UploadFile, motion: String?, cellular: Bool, into body: URL) throws -> URLRequest {
+        let boundary = UUID().uuidString
         try Data().write(to: body)
         let out = try FileHandle(forWritingTo: body)
+        defer { try? out.close() }
         func write(_ text: String) throws { try out.write(contentsOf: Data(text.utf8)) }
         func field(_ key: String, _ value: String) throws {
             try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n")
         }
         let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-        let created = asset.creationDate ?? .now
-        try field("fileCreatedAt", created.formatted(format))
-        try field("fileModifiedAt", (asset.modificationDate ?? created).formatted(format))
-        try field("isFavorite", asset.isFavorite ? "true" : "false")
+        try field("fileCreatedAt", info.created.formatted(format))
+        try field("fileModifiedAt", info.modified.formatted(format))
+        try field("isFavorite", info.favorite ? "true" : "false")
         if let motion { try field("livePhotoVideoId", motion) }
-        try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"assetData\"; filename=\"\(name.replacingOccurrences(of: "\"", with: ""))\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+        try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"assetData\"; filename=\"\(info.name.replacingOccurrences(of: "\"", with: ""))\"\r\nContent-Type: application/octet-stream\r\n\r\n")
         let source = try FileHandle(forReadingFrom: file)
+        defer { try? source.close() }
         while let chunk = try source.read(upToCount: 1 << 20), !chunk.isEmpty { try out.write(contentsOf: chunk) }
-        try source.close()
         try write("\r\n--\(boundary)--\r\n")
-        try out.close()
 
         var call = request("assets")
         call.httpMethod = "POST"
         call.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         call.allowsCellularAccess = cellular
         call.allowsExpensiveNetworkAccess = cellular
-        let (answer, response) = try await URLSession.shared.upload(for: call, fromFile: body)
+        return call
+    }
+
+    /// The new asset's id, out of the server's answer to an upload.
+    nonisolated static func uploaded(_ answer: Data, _ response: URLResponse?) throws -> String {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard 200..<300 ~= status else {
             throw ImmichError(errorDescription: status == 403

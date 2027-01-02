@@ -4,7 +4,8 @@ import Network
 import Photos
 import SwiftUI
 
-/// Copies the iPhone's photos to Immich, one at a time. Off until switched on.
+/// Copies the iPhone's photos to Immich. Off until switched on.
+/// The app prepares them one at a time and `Uploads` has iOS send them.
 @MainActor @Observable
 final class Backup {
     static let shared = Backup()
@@ -20,10 +21,18 @@ final class Backup {
         static let syncAlbums = "syncAlbums"
         /// Which iPhone photo is which in Immich.
         static let done = "backedUp"
+        /// Uploaded since the last word about it.
+        static let sent = "backupSent"
+        /// A backup has been announced and its end not yet.
+        static let announced = "backupAnnounced"
     }
 
-    private(set) var running = false
-    private(set) var remaining = 0
+    var running: Bool { task != nil || !queued.isEmpty }
+    var remaining: Int { unprepared + queued.count }
+    private var unprepared = 0
+    /// Handed to iOS and not yet through.
+    private var queued: Set<String> = []
+    private var cancelling: Task<Void, Never>?
     private(set) var waitingForWifi = false
     private(set) var problem: String?
     /// Counts uploads, so the library knows to look at the server again.
@@ -58,18 +67,28 @@ final class Backup {
         if !background { BackupNotice.shared.ask() }
         guard task == nil else { return }
         task = Task {
-            running = true
+            await cancelling?.value
             await run(client, background: background)
-            running = false
             task = nil
+            await conclude()
         }
     }
 
+    /// Stops preparing. What iOS already has goes on.
+    func pause() {
+        task?.cancel()
+    }
+
+    /// Stops altogether, uploads on their way included.
     func stop() {
         task?.cancel()
+        queued = []
+        unprepared = 0
         waitingForWifi = false
         problem = nil
-        remaining = 0
+        defaults.removeObject(forKey: Key.sent)
+        defaults.removeObject(forKey: Key.announced)
+        cancelling = Task { await Uploads.shared.cancel() }
     }
 
     /// For signing out: the next account must choose for itself.
@@ -81,6 +100,70 @@ final class Backup {
 
     func finished() async {
         await task?.value
+        await BackupNotice.shared.finished()
+    }
+
+    func uploaded(_ asset: String, as id: String) {
+        guard isEnabled else { return }
+        queued.remove(asset)
+        done[asset] = id
+        defaults.set(done, forKey: Key.done)
+        defaults.set(defaults.integer(forKey: Key.sent) + 1, forKey: Key.sent)
+        uploads += 1
+        if task == nil && queued.isEmpty { Task { await conclude() } }
+    }
+
+    /// Left out of `done`, so the next run tries it again.
+    func failed(_ asset: String, _ error: any Error) {
+        guard isEnabled else { return }
+        queued.remove(asset)
+        problem = error.localizedDescription
+        if task == nil && queued.isEmpty { Task { await conclude() } }
+    }
+
+    /// iOS has woken the app because everything handed to it is through: hand it more.
+    func carryOn() async {
+        queued = await Uploads.shared.assets()
+        if queued.isEmpty, problem == nil, let client = Session().client {
+            start(client, background: true)
+            await finished()
+        }
+        await conclude()
+    }
+
+    /// Gives preparing a little longer when the app is left.
+    func holdOn() {
+        guard task != nil else { return }
+        var token = UIBackgroundTaskIdentifier.invalid
+        let end = {
+            guard token != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(token)
+            token = .invalid
+        }
+        token = UIApplication.shared.beginBackgroundTask { MainActor.assumeIsolated { end() } }
+        Task {
+            await task?.value
+            end()
+        }
+    }
+
+    /// Once nothing is being prepared or sent: says how it went and files what arrived into albums.
+    private func conclude() async {
+        guard task == nil, queued.isEmpty, isEnabled else { return }
+        let sent = defaults.integer(forKey: Key.sent)
+        guard defaults.bool(forKey: Key.announced), sent > 0 || problem != nil else { return }
+        defaults.removeObject(forKey: Key.sent)
+        defaults.removeObject(forKey: Key.announced)
+        if sent > 0, defaults.bool(forKey: Key.syncAlbums), let client = Session().client {
+            do { try await organize(client) } catch { problem = error.localizedDescription }
+        }
+        if let problem {
+            BackupNotice.shared.show("Backup stopped. \(problem)")
+        } else if waitingForWifi, unprepared > 0 {
+            BackupNotice.shared.show("Waiting for Wi-Fi to back up \(Self.items(unprepared)).")
+        } else {
+            BackupNotice.shared.show("\(Self.items(sent)) backed up.")
+        }
         await BackupNotice.shared.finished()
     }
 
@@ -109,36 +192,45 @@ final class Backup {
                 || PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited else { return }
         problem = nil
         waitingForWifi = false
-        let pending = wanted().filter { done[$0.localIdentifier] == nil }
-        remaining = pending.count
+        queued = await Uploads.shared.assets()
+        let pending = wanted().filter { done[$0.localIdentifier] == nil && !queued.contains($0.localIdentifier) }
+        unprepared = pending.count
         var failures = 0
         var handled = 0
-        var sent = 0
         var announced = false
         // Said only once something really has to be uploaded.
         let announce = {
             guard !announced else { return }
             announced = true
-            BackupNotice.shared.show("Backing up \(Self.items(pending.count - handled))…")
+            self.defaults.set(true, forKey: Key.announced)
+            BackupNotice.shared.show("Backing up \(Self.items(pending.count - handled + self.queued.count))…")
         }
         for asset in pending {
+            // Every waiting upload is a copy on disk, so only so many at once.
+            // In the background there's no waiting: iOS wakes the app for more once these are through.
+            var full: Bool { queued.count >= 40 || Uploads.shared.bytes > 2_000_000_000 }
+            if background && full { break }
+            while !Task.isCancelled && full { try? await Task.sleep(for: .seconds(1)) }
             guard !Task.isCancelled, isEnabled else { break }
             let video = asset.mediaType == .video
             var cellular = defaults.bool(forKey: video ? Key.cellularVideos : Key.cellularPhotos)
+            let unlimited = defaults.bool(forKey: Key.unlimited)
             // In the background, mobile data is only for those who allowed unlimited updates.
-            if background && !defaults.bool(forKey: Key.unlimited) { cellular = false }
+            if background && !unlimited { cellular = false }
             // Not worth reading and hashing a file that may not be sent now.
-            if !cellular, await Self.onMobileData() {
+            let mobile = await Self.onMobileData()
+            if !cellular, mobile {
                 waitingForWifi = true
                 continue
             }
             do {
-                let before = uploads
-                done[asset.localIdentifier] = try await send(asset, client, cellular: cellular, uploading: announce)
-                defaults.set(done, forKey: Key.done)
+                // Without unlimited updates, mobile data is only for while the app is open,
+                // so iOS is given nothing it could send on mobile data later.
+                let waitHere = mobile && !unlimited
+                try await send(asset, client, cellular: cellular && (unlimited || waitHere),
+                               waitHere: waitHere, uploading: announce)
                 handled += 1
-                sent += uploads - before
-                remaining -= 1
+                unprepared -= 1
                 failures = 0
             } catch let error as URLError where !cellular && error.networkUnavailableReason != nil {
                 // Photos may still go while videos wait, and the other way round.
@@ -153,23 +245,12 @@ final class Backup {
         if !Task.isCancelled, defaults.bool(forKey: Key.syncAlbums) {
             do { try await organize(client) } catch { problem = error.localizedDescription }
         }
-        guard announced else { return }
         let left = pending.count - handled
-        if !isEnabled {
-            BackupNotice.shared.clear()
-        } else if Task.isCancelled {
-            // In the background iOS ran out of time. Otherwise it's only a restart, after a setting changed.
-            if background {
-                BackupNotice.shared.show("Backup paused. \(Self.items(left)) still to go.")
-            } else {
-                BackupNotice.shared.clear()
-            }
-        } else if let problem {
-            BackupNotice.shared.show("Backup stopped. \(problem)")
+        guard isEnabled, left > 0, queued.isEmpty else { return }
+        if background && Task.isCancelled {
+            BackupNotice.shared.show("Backup paused. \(Self.items(left)) still to go.")
         } else if waitingForWifi {
             BackupNotice.shared.show("Waiting for Wi-Fi to back up \(Self.items(left)).")
-        } else {
-            BackupNotice.shared.show("\(Self.items(sent)) backed up.")
         }
     }
 
@@ -182,31 +263,54 @@ final class Backup {
         count == 1 ? "1 item" : "\(count) items"
     }
 
-    /// Uploads one photo, unless Immich already has that very file. Returns its Immich id.
-    private func send(_ asset: PHAsset, _ client: ImmichClient, cellular: Bool,
-                      uploading: () -> Void) async throws -> String {
+    /// Sends one photo on its way, unless Immich already has that very file.
+    private func send(_ asset: PHAsset, _ client: ImmichClient, cellular: Bool, waitHere: Bool,
+                      uploading: () -> Void) async throws {
         let resources = PHAssetResource.assetResources(for: asset)
         guard let main = resources.first(where: { $0.type == (asset.mediaType == .video ? .video : .photo) })
                 ?? resources.first else { throw ImmichError(errorDescription: "A photo has no file to upload.") }
         let file = try await Self.export(main)
         defer { try? FileManager.default.removeItem(at: file) }
         let checksum = try await Self.checksum(file)
-        if let there = try await client.existing(checksum: checksum, cellular: cellular) { return there }
+        if let there = try await client.existing(checksum: checksum, cellular: cellular) {
+            done[asset.localIdentifier] = there
+            defaults.set(done, forKey: Key.done)
+            return
+        }
 
         uploading()
 
+        let created = asset.creationDate ?? .now
+        let info = UploadFile(name: main.filename ?? "photo", created: created,
+                              modified: asset.modificationDate ?? created, favorite: asset.isFavorite)
         // A Live Photo's moving half goes first, so the still can point to it.
-        var motion: String?
+        var motion: (file: URL, info: UploadFile)?
         if let paired = resources.first(where: { $0.type == .pairedVideo }) {
-            let clip = try await Self.export(paired)
-            defer { try? FileManager.default.removeItem(at: clip) }
-            motion = try await client.upload(file: clip, named: paired.filename ?? "motion.mov", asset: asset,
-                                             motion: nil, cellular: cellular)
+            var half = info
+            half.name = paired.filename ?? "motion.mov"
+            motion = (try await Self.export(paired), half)
         }
-        let id = try await client.upload(file: file, named: main.filename ?? "photo", asset: asset,
-                                         motion: motion, cellular: cellular)
-        uploads += 1
-        return id
+        defer { if let motion { try? FileManager.default.removeItem(at: motion.file) } }
+        try Task.checkCancellation()
+
+        if waitHere {
+            var motionID: String?
+            if let motion {
+                motionID = try await client.upload(file: motion.file, as: motion.info, motion: nil, cellular: cellular)
+            }
+            let id = try await client.upload(file: file, as: info, motion: motionID, cellular: cellular)
+            queued.insert(asset.localIdentifier)
+            uploaded(asset.localIdentifier, as: id)
+        } else {
+            queued.insert(asset.localIdentifier)
+            do {
+                try Uploads.shared.send(asset: asset.localIdentifier, file: file, as: info, motion: motion,
+                                        client: client, cellular: cellular)
+            } catch {
+                queued.remove(asset.localIdentifier)
+                throw error
+            }
+        }
     }
 
     /// Puts what has been backed up into Immich albums named after the iPhone's.
@@ -263,7 +367,7 @@ final class Backup {
             MainActor.assumeIsolated {
                 guard let client = Session().client else { return task.setTaskCompleted(success: true) }
                 shared.schedule()
-                task.expirationHandler = { Task { @MainActor in shared.stop() } }
+                task.expirationHandler = { Task { @MainActor in shared.pause() } }
                 shared.start(client, background: true)
                 Task {
                     await shared.finished()

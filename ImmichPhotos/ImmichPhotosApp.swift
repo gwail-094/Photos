@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct ImmichPhotosApp: App {
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var session = Session()
 
     init() {
@@ -12,6 +13,7 @@ struct ImmichPhotosApp: App {
         }
         Backup.registerBackgroundTask()
         BackupNotice.shared.register()
+        Uploads.shared.resume()
     }
 
     var body: some Scene {

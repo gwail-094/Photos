@@ -48,7 +48,10 @@ struct RootView: View {
         // Also picks up what was changed in the Settings app meanwhile.
         .onChange(of: phase) {
             if phase == .active { backUp() }
-            if phase == .background { Backup.shared.schedule() }
+            if phase == .background {
+                Backup.shared.holdOn()
+                Backup.shared.schedule()
+            }
         }
         // New photos on the iPhone.
         .onChange(of: store.items.count(where: \.isOnDevice)) { backUp() }
